@@ -1,8 +1,11 @@
 <template>
-  <div class="min-h-screen bg-stone-50 py-6 sm:py-12">
-    <div class="mx-auto bg-white p-4 sm:p-8 rounded-xl border w-full max-w-4xl">
-      <h1 class="text-3xl text-gray-900 mb-2">Choisir un article à déclarer</h1>
-      <p v-if="invoiceNumber" class="font-mono font-semibold mb-3">Facture {{ invoiceNumber }}</p>
+  <main class="customer-sav">
+    <div class="claim-sheet">
+      <header class="claim-masthead">
+        <p class="claim-step">Étape 2 sur 3 · Votre déclaration</p>
+        <h1>Choisir un article à déclarer</h1>
+        <p v-if="invoiceNumber" class="invoice-ref">Facture {{ invoiceNumber }}</p>
+      </header>
       <details v-if="invoiceNumber" class="mb-5 border-b border-stone-200">
         <summary class="cursor-pointer py-3 font-semibold">Détails de la facture</summary>
         <dl class="grid gap-2 pb-4 sm:grid-cols-2">
@@ -33,10 +36,11 @@
       </div>
       <router-link to="/" class="sav-field text-center mt-8">Retour à la recherche</router-link>
     </div>
-  </div>
+  </main>
 </template>
 
 <script>
+import '../customer-sav.css'
 import WebhookItemsList from '../components/WebhookItemsList.vue'
 
 export default {
@@ -143,7 +147,3 @@ export default {
   },
 }
 </script>
-
-<style scoped>
-h1 { color: #30200e; }
-</style>

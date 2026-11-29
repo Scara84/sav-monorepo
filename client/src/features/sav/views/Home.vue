@@ -1,6 +1,10 @@
 <template>
-  <main class="lookup-page">
+  <main class="customer-sav lookup-page">
     <div class="lookup-layout">
+      <aside class="lookup-photo">
+        <img src="../assets/agrumes.webp" alt="" width="1400" height="2100" fetchpriority="high" />
+        <p>Service<br /><em>après-vente.</em></p>
+      </aside>
       <div class="lookup-card">
         <section v-if="showAccessForm" class="mb-8" data-test="member-access-form">
           <h2 class="text-2xl font-extrabold mb-3 text-center text-[color:var(--main-orange)]">
@@ -29,6 +33,7 @@
             {{ accessLinkMessage }}
           </p>
         </section>
+        <p class="claim-step">Étape 1 sur 3 · La facture</p>
         <h1>Déclarer un problème sur un article</h1>
         <!-- H-10 W95 — Toast inline non-bloquant (remplace les alert() de Story 5.7). -->
         <!-- role="alert" + aria-live="assertive" : annonce immédiate pour screen readers. -->
@@ -82,15 +87,17 @@
           </div>
 
           <button type="submit" class="sav-primary">
-            Rechercher ma facture
+            Rechercher ma facture <span class="lookup-arrow" aria-hidden="true"></span>
           </button>
         </form>
       </div>
     </div>
+    <footer class="photo-credit">Photographie · <a href="https://images.unsplash.com/photo-1547514701-42782101795e" rel="noreferrer">Unsplash</a></footer>
   </main>
 </template>
 
 <script>
+import '../customer-sav.css'
 import { useApiClient } from '../composables/useApiClient.js'
 import { safeMemberRedirect } from '@/shared/utils/member-redirect.js'
 
@@ -213,27 +220,39 @@ export default {
 </script>
 
 <style scoped>
-.lookup-page {
-  min-height: 90vh;
-  padding: clamp(1rem, 5vw, 4rem) 1rem;
-  background: #faf8f5;
-}
+.lookup-page { display: grid; align-content: center; }
+.lookup-card form { display: grid; gap: 1.1rem; }
+.lookup-arrow::after { content: "→"; }
+.photo-credit { width: min(100%, 72rem); margin: .55rem auto 0; color: #52614f; font-size: .75rem; }
+.photo-credit a { text-decoration: underline; }
 .lookup-layout {
-  max-width: 38rem;
-  margin: auto;
+  width: min(100%, 72rem); margin: auto; display: grid;
+  grid-template-columns: 1fr 1fr; overflow: hidden;
+  border: 1px solid #dad9c8; border-radius: 1.5rem; background: #fffefa;
 }
-.lookup-card {
-  background: white;
-  padding: clamp(1.25rem, 3vw, 2.5rem);
-  border: 1px solid #eaeaea;
-  border-radius: .75rem;
+.lookup-photo { position: relative; min-height: 38rem; overflow: hidden; background: #dce2d6; }
+.lookup-photo img { width: 100%; height: 100%; position: absolute; object-fit: cover; object-position: center 65%; }
+.lookup-photo p {
+  position: relative; margin: 0; padding: clamp(2rem, 4vw, 4rem);
+  font: 500 clamp(2.7rem, 5vw, 5rem)/.92 var(--claim-display);
+  letter-spacing: -.055em; color: #203e30;
 }
-.lookup-card h1, .lookup-card h2 {
-  color: var(--text-dark);
-  line-height: 1.2;
+.lookup-photo em { font-family: Georgia, serif; font-weight: 400; }
+.lookup-card { padding: clamp(2rem, 4.4vw, 4.6rem); align-self: center; }
+.lookup-card h1 { margin-bottom: 1.7rem; }
+.lookup-card .sav-primary { display: flex; justify-content: space-between; align-items: center; }
+.lookup-hint { color: #535b50; margin: .2rem 0 .5rem; font-size: .94rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .lookup-photo img { animation: develop .9s ease-out both; }
+  @keyframes develop { from { filter: saturate(.45); transform: scale(1.025); } }
 }
-.lookup-card h1 { font-size: clamp(1.6rem, 3vw, 2.25rem); margin-bottom: 1.5rem; }
-.lookup-hint { color: #534e48; margin-bottom: .5rem; font-size: .9375rem; }
+@media (max-width: 740px) {
+  .lookup-layout { grid-template-columns: 1fr; border-radius: 1rem; }
+  .lookup-photo { min-height: 8.5rem; }
+  .lookup-photo img { object-position: center 58%; }
+  .lookup-photo p { font-size: 2rem; padding: .65rem .9rem; margin: 1rem; width: fit-content; background: #f8f7e9; border-radius: .35rem; }
+  .lookup-card { padding: 1.4rem; }
+}
 /* H-10 W95 — Toast inline non-bloquant. Pattern dupliqué (conforme AC #2.6 / DN-3). */
 .toast {
   display: flex;

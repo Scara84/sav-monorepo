@@ -43,7 +43,7 @@
       </div>
     </transition>
     <h2 class="section-title">Articles de la facture</h2>
-    <ul class="space-y-6" :inert="globalLoading">
+    <ul class="invoice-articles" :inert="globalLoading">
       <li v-for="(item, index) in items" :key="keyAt(index)" class="line-card">
         <!-- Nom du produit sur toute la largeur -->
         <h3 class="text-xl mb-4 text-slate-900">
@@ -51,24 +51,24 @@
         </h3>
 
         <!-- Autres propriétés alignées sur une ligne -->
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <div class="flex flex-col">
-            <span class="text-sm font-medium text-gray-500">Quantité</span>
-            <span class="text-gray-900">{{ formatValue('quantity', item.quantity) }}</span>
+        <dl class="article-facts">
+          <div>
+            <dt>Quantité</dt>
+            <dd>{{ formatValue('quantity', item.quantity) }}</dd>
           </div>
-          <div class="flex flex-col">
-            <span class="text-sm font-medium text-gray-500">Unité</span>
-            <span class="text-gray-900">{{ formatValue('unit', item.unit) }}</span>
+          <div>
+            <dt>Unité</dt>
+            <dd>{{ formatValue('unit', item.unit) }}</dd>
           </div>
-          <div class="flex flex-col">
-            <span class="text-sm font-medium text-gray-500">Prix Unitaire</span>
-            <span class="text-gray-900">{{ unitPrice(item) }}</span>
+          <div>
+            <dt>Prix unitaire</dt>
+            <dd>{{ unitPrice(item) }}</dd>
           </div>
-          <div class="flex flex-col">
-            <span class="text-sm font-medium text-gray-500">Prix Total</span>
-            <span class="text-gray-900">{{ formatValue('amount', item.amount) }}</span>
+          <div>
+            <dt>Prix total</dt>
+            <dd>{{ formatValue('amount', item.amount) }}</dd>
           </div>
-        </div>
+        </dl>
 
         <!-- Bouton pour afficher le formulaire SAV -->
         <div class="mt-4">
@@ -93,7 +93,7 @@
         <!-- Formulaire SAV -->
         <div
           v-if="getSavForm(index).showForm && !getSavForm(index).filled"
-          class="mt-4 p-4 bg-gray-50 rounded-2xl"
+          class="article-form"
         >
           <form
             novalidate
@@ -101,7 +101,7 @@
             :class="{ 'opacity-75': getSavForm(index).filled }"
             @submit.prevent="validateItemForm(index)"
           >
-            <div class="grid gap-4 sm:grid-cols-3">
+            <div class="article-fields">
               <div>
                 <label
                   :for="`quantity-${index}`"

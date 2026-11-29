@@ -139,18 +139,14 @@ describe('WebhookItemsList.vue', () => {
     expect(productTitle.exists()).toBe(true)
     expect(productTitle.text()).toBe('Produit de test')
 
-    // Vérifier que les valeurs sont correctement formatées
-    const valueElements = firstItem.findAll('.text-gray-900')
-
-    // Le premier élément .text-gray-900 est le titre du produit
-    // Les éléments suivants sont les valeurs formatées
-    expect(valueElements.length).toBeGreaterThan(3) // Au moins 4 valeurs (quantité, unité, TVA, prix unitaire, prix total)
+    const valueElements = firstItem.findAll('dl dd')
+    expect(valueElements).toHaveLength(4)
 
     // Vérifier que les valeurs contiennent les données attendues (sans vérifier le format exact)
     const values = valueElements.map((el) => el.text())
     expect(values.some((v) => v.includes('2'))).toBe(true) // Quantité
     expect(values.some((v) => v.includes('pcs'))).toBe(true) // Unité
-    expect(firstItem.get('.grid').findAll('div.flex-col')[2].text()).toMatch(/Prix Unitaire42,00/)
+    expect(firstItem.findAll('dl > div').find((field) => field.get('dt').text() === 'Prix unitaire').get('dd').text()).toMatch(/42,00/)
     expect(values.some((v) => v.includes('100'))).toBe(true) // Prix total
   })
 

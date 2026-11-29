@@ -1,11 +1,12 @@
 <template>
-  <main v-if="received" class="min-h-screen bg-stone-50 px-4 py-8">
-    <section class="mx-auto max-w-lg rounded-xl border bg-white p-5 sm:p-8">
+  <main v-if="received" class="customer-sav receipt-page">
+    <section class="claim-receipt">
+      <p class="claim-step">Étape 3 sur 3 · Confirmation</p>
       <h1 ref="title" tabindex="-1" class="mb-2 text-3xl text-gray-900">
         Votre demande SAV a été reçue
       </h1>
       <p>Votre dossier est enregistré pour traitement par le service SAV.</p>
-      <template v-if="reference">
+      <div v-if="reference" class="receipt-reference">
         <label for="sav-reference" class="mt-4 block font-semibold">Référence du dossier</label>
         <input
           id="sav-reference"
@@ -19,7 +20,7 @@
           Copier la référence
         </button>
         <p role="status" class="text-sm">{{ copyFeedback }}</p>
-      </template>
+      </div>
       <p v-else class="mt-4">La référence du dossier est indisponible.</p>
       <RouterLink
         v-if="canOpen"
@@ -33,6 +34,7 @@
 </template>
 
 <script setup>
+import '../customer-sav.css'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -83,7 +85,3 @@ onMounted(async () => {
 
 onBeforeUnmount(() => check.abort())
 </script>
-
-<style scoped>
-h1 { color: #30200e; }
-</style>
