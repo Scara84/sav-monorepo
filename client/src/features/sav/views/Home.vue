@@ -223,25 +223,25 @@ export default {
 .lookup-page { display: grid; align-content: center; }
 .lookup-card form { display: grid; gap: 1.1rem; }
 .lookup-arrow::after { content: "→"; }
-.photo-credit { width: min(100%, 72rem); margin: .55rem auto 0; color: #52614f; font-size: .75rem; }
+.photo-credit { width: min(100%, 72rem); margin: .55rem auto 0; color: #675444; font-size: .75rem; }
 .photo-credit a { text-decoration: underline; }
 .lookup-layout {
   width: min(100%, 72rem); margin: auto; display: grid;
   grid-template-columns: 1fr 1fr; overflow: hidden;
-  border: 1px solid #dad9c8; border-radius: 1.5rem; background: #fffefa;
+  border: 1px solid #ecd6c0; border-radius: 1.5rem; background: #fffefa;
 }
-.lookup-photo { position: relative; min-height: 38rem; overflow: hidden; background: #dce2d6; }
+.lookup-photo { position: relative; min-height: 38rem; overflow: hidden; background: #ffe3bf; }
 .lookup-photo img { width: 100%; height: 100%; position: absolute; object-fit: cover; object-position: center 65%; }
 .lookup-photo p {
   position: relative; margin: 0; padding: clamp(2rem, 4vw, 4rem);
   font: 500 clamp(2.7rem, 5vw, 5rem)/.92 var(--claim-display);
-  letter-spacing: -.055em; color: #203e30;
+  letter-spacing: -.055em; color: var(--claim-ink);
 }
 .lookup-photo em { font-family: Georgia, serif; font-weight: 400; }
 .lookup-card { padding: clamp(2rem, 4.4vw, 4.6rem); align-self: center; }
 .lookup-card h1 { margin-bottom: 1.7rem; }
 .lookup-card .sav-primary { display: flex; justify-content: space-between; align-items: center; }
-.lookup-hint { color: #535b50; margin: .2rem 0 .5rem; font-size: .94rem; }
+.lookup-hint { color: #655449; margin: .2rem 0 .5rem; font-size: .94rem; }
 @media (prefers-reduced-motion: no-preference) {
   .lookup-photo img { animation: develop .9s ease-out both; }
   @keyframes develop { from { filter: saturate(.45); transform: scale(1.025); } }
@@ -250,7 +250,7 @@ export default {
   .lookup-layout { grid-template-columns: 1fr; border-radius: 1rem; }
   .lookup-photo { min-height: 8.5rem; }
   .lookup-photo img { object-position: center 58%; }
-  .lookup-photo p { font-size: 2rem; padding: .65rem .9rem; margin: 1rem; width: fit-content; background: #f8f7e9; border-radius: .35rem; }
+  .lookup-photo p { font-size: 2rem; padding: .65rem .9rem; margin: 1rem; width: fit-content; background: #fff4e6; border-radius: .35rem; }
   .lookup-card { padding: 1.4rem; }
 }
 /* H-10 W95 — Toast inline non-bloquant. Pattern dupliqué (conforme AC #2.6 / DN-3). */
