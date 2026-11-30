@@ -254,13 +254,13 @@ export function buildBlockingReasons(state: ArbitrageState): string[] {
     (l) => l.blockingForGeneration && state.exclusions.get(l.savLineId) !== true
   ).length
   if (blockingNonExcludedCount > 0) {
-    reasons.push(`${blockingNonExcludedCount} ligne${blockingNonExcludedCount > 1 ? 's' : ''} sans prix fournisseur à exclure`)
+    reasons.push(`${blockingNonExcludedCount} ligne${blockingNonExcludedCount > 1 ? 's bloquantes' : ' bloquante'} à exclure`)
   }
 
   const hasValidLine = state.claimLines.some(
     (l) => !l.blockingForGeneration && state.exclusions.get(l.savLineId) !== true
   )
-  if (!hasValidLine && state.claimLines.length > 0 && blockingNonExcludedCount === 0) {
+  if (!hasValidLine && reasons.length === 0) {
     reasons.push('aucune ligne valide à générer')
   }
 
@@ -624,9 +624,9 @@ export function useSupplierClaimArbitration(
       )
 
       if (!res.ok) {
-        const errData = await res.json() as { error?: { message?: string; code?: string } }
+        const errData = await res.json().catch(() => null) as { error?: { message?: string } } | null
         if (!current()) return
-        generateError.value = errData.error?.message ?? `Erreur ${res.status} — génération impossible`
+        generateError.value = errData?.error?.message ?? `Erreur ${res.status} — génération impossible`
         generateState.value = 'generate-error'
         return
       }
@@ -660,9 +660,9 @@ export function useSupplierClaimArbitration(
         ...(onedriveMessage ? { onedriveMessage } : {}),
       }
       generateState.value = 'generated'
-    } catch (err) {
+    } catch {
       if (!current()) return
-      generateError.value = err instanceof Error ? err.message : 'Erreur réseau — génération impossible'
+      generateError.value = 'La génération du document a échoué. Vous pouvez réessayer.'
       generateState.value = 'generate-error'
     }
   }

@@ -1,0 +1,79 @@
+@font-face {
+  font-family: 'Newsreader SAV';
+  src: url('./assets/newsreader.ttf') format('truetype');
+  font-weight: 500;
+  font-display: swap;
+}
+.customer-sav {
+  --claim-display: 'Newsreader SAV', Georgia, serif;
+  --claim-ink: #3b2316;
+  --claim-gradient: linear-gradient(115deg, var(--main-orange) 0%, #ffb65f 55%, #ffe1b7 100%);
+  color: #3c3028;
+  background: linear-gradient(135deg, #ffe4c2, #fff8ef 65%);
+  padding: clamp(1.2rem, 4vw, 4rem);
+  min-height: calc(100svh - 68px);
+}
+.customer-sav h1 {
+  color: var(--claim-ink);
+  font: 500 clamp(2.35rem, 4.6vw, 4.25rem)/1 var(--claim-display);
+  letter-spacing: -.045em;
+  text-wrap: balance;
+}
+.customer-sav .claim-step {
+  color: #864014; font-size: .76rem; line-height: 1.5;
+  letter-spacing: .085em; text-transform: uppercase; font-weight: 700; margin-bottom: 1rem;
+}
+.customer-sav .sav-primary {
+  color: #35220b; background: var(--main-orange, #e88a23); font-weight: 700; border-radius: .65rem;
+  min-height: 44px;
+}
+.customer-sav .sav-primary:hover:enabled, .customer-sav a.sav-primary:hover { background: #f3a748; }
+.customer-sav .sav-field { border-radius: .65rem; border-color: #978477; }
+.customer-sav :focus-visible { outline: 3px solid #67471a; outline-offset: 3px; }
+.claim-sheet { max-width: 58rem; margin: 0 auto; }
+.claim-masthead, .claim-receipt {
+  padding: clamp(1.5rem, 4vw, 3.5rem); border-radius: 1.1rem;
+}
+.claim-masthead { background: var(--claim-gradient); }
+.claim-masthead h1 { color: var(--claim-ink); max-width: 18ch; }
+.claim-masthead .claim-step { color: #532b12; }
+.invoice-ref { color: var(--claim-ink); margin: 1rem 0 0; font-family: ui-monospace, monospace; }
+.claim-sheet details { margin: .65rem 0 2rem; padding: 0 1.2rem; border-color: #e4cbb4; }
+.claim-sheet dt { color: #665347; font-size: .85rem; }
+.customer-sav .section-title { font: 500 2rem/1.15 var(--claim-display); color: var(--claim-ink); }
+.customer-sav .line-card { background: #fffefa; border-color: #e7d3bf; border-radius: 1rem; }
+.customer-sav .line-card h3 { color: var(--claim-ink); }
+.customer-sav section[aria-labelledby="summary-title"] { background: #ffead0; padding: clamp(1rem, 3vw, 2rem); border-radius: 1rem; }
+.receipt-page { display: grid; place-items: center; }
+.claim-receipt { width: min(100%, 38rem); background: #fffefa; border: 1px solid #ead5c0; border-top: .6rem solid var(--main-orange); }
+.claim-receipt h1 { margin-bottom: 1rem; }
+.receipt-reference { margin: 1.6rem 0; padding: .4rem 0 1rem; border-block: 1px dashed #ac8c72; }
+.receipt-reference input { font-weight: 700; color: #67320e; font-size: 1.2rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .customer-sav .sav-primary { transition: background-color .16s, transform .16s; }
+  .customer-sav .sav-primary:active { transform: translateY(1px); }
+}
+@media (max-width: 740px) {
+  .customer-sav { padding: .85rem; }
+  .customer-sav .line-action { width: 100%; }
+}
+
+.customer-sav .invoice-articles { display: grid; gap: 1rem; }
+.customer-sav .line-card h3 { margin-bottom: .8rem; font-weight: 700; }
+.article-facts {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .7rem;
+  margin: .8rem 0 1rem; padding-block: .85rem; border-block: 1px solid #ecdbca;
+}
+.article-facts dt { color: #665347; font-size: .85rem; }
+.article-facts dd { color: var(--claim-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+.article-form { background: #fff4e7; border-radius: .7rem; padding: 1rem; margin-top: 1rem; }
+.article-form form, .article-fields { display: grid; gap: 1rem; }
+.article-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.customer-sav .receipt-reference label { display: block; font-weight: 700; margin-block: .75rem .4rem; }
+.customer-sav .receipt-reference p { margin-block: .65rem; }
+.customer-sav .receipt-reference p:empty { margin: 0; }
+.claim-receipt > a { margin-top: .75rem; text-align: center; }
+@media (max-width: 740px) {
+  .article-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .article-fields { grid-template-columns: 1fr; }
+}

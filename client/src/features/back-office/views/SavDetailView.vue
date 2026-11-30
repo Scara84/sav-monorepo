@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useSavDetail, type SavDetailLine } from '../composables/useSavDetail'
+import { isTransitionAllowed, type SavStatus } from '../../../shared/business/sav-status-machine'
+import { useSavDetail, type SavDetailLine, type SavDetailComment } from '../composables/useSavDetail'
 import { useSavLinePreview } from '../composables/useSavLinePreview'
 import { useSavLineEdit } from '../composables/useSavLineEdit'
 import AddLineDialog from '../components/AddLineDialog.vue'
@@ -9,7 +10,7 @@ import ImportSupplierPricesDialog from '../components/ImportSupplierPricesDialog
 import SavTagsBar from '../components/SavTagsBar.vue'
 import DuplicateButton from '../components/DuplicateButton.vue'
 import OperatorFileUploader from '../components/OperatorFileUploader.vue'
-import type { SavLineInput, Unit } from '../../../../api/_lib/business/creditCalculation'
+import type { SavLineInput, Unit } from '../../../shared/business/creditCalculation'
 import { formatDiff } from '../utils/format-audit-diff'
 import { isOneDriveWebUrlTrusted } from '../../../shared/utils/onedrive-whitelist'
 import { useCurrentUser } from '../../../shared/composables/useCurrentUser'
@@ -30,7 +31,10 @@ const savId = computed(() => Number(route.params['id']))
 const {
   sav,
   comments,
+  commentsDegraded,
   auditTrail,
+  auditDegraded,
+  auditTruncated,
   settingsSnapshot,
   creditNote,
   creditNoteDegraded,
@@ -39,6 +43,7 @@ const {
   loading,
   error,
   refresh,
+  refreshExchanges,
 } = useSavDetail(savId)
 const isNotFound = computed(() => (error.value as string | null) === 'not_found')
 const hasOtherError = computed(() => error.value !== null && !isNotFound.value)
@@ -188,11 +193,9 @@ const editDraft = reactive<
     {
       qtyRequested: string | number
       unitRequested: string
-      qtyInvoiced: string | number
-      unitInvoiced: string
-      // V1.9-B — arbitrage opérateur (PATTERN-V9-D : pre-fill = qtyArbitrated ?? qtyInvoiced)
       qtyArbitrated: string | number
       unitArbitrated: string
+      priceEdited: boolean
       unitPriceEuros: string | number
       creditCoefficient: string | number
       pieceToKgWeightG: string | number
@@ -200,23 +203,23 @@ const editDraft = reactive<
   >
 >({})
 
+const lineError = ref<{ id: number; message: string; field?: string } | null>(null)
+
+function focusLineControl(id: number, control: string): void {
+  void nextTick(() => document.getElementById(`${control}-${id}`)?.focus())
+}
+
 function beginEditLine(l: SavDetailLine): void {
-  // V1.9-B PATTERN-V9-D — pre-fill arbitrage : qtyArbitrated ?? qtyInvoiced (DN-4 Option A).
-  // L'opérateur voit la valeur facturée comme suggestion par défaut si pas encore arbitré.
-  const prefilledQtyArbitrated =
-    l.qtyArbitrated !== null
-      ? String(l.qtyArbitrated)
-      : l.qtyInvoiced !== null
-        ? String(l.qtyInvoiced)
-        : ''
-  const prefilledUnitArbitrated = l.unitArbitrated ?? l.unitInvoiced ?? ''
+  if (sav.value?.status !== 'in_progress' || lineEdit.savingLineId.value !== null) return
+  lineError.value = null
+  const previous = lineEdit.editingLineId.value
+  if (previous !== null) delete editDraft[previous]
   editDraft[l.id] = {
     qtyRequested: String(l.qtyRequested),
     unitRequested: l.unitRequested,
-    qtyInvoiced: l.qtyInvoiced !== null ? String(l.qtyInvoiced) : '',
-    unitInvoiced: l.unitInvoiced ?? '',
-    qtyArbitrated: prefilledQtyArbitrated,
-    unitArbitrated: prefilledUnitArbitrated,
+    qtyArbitrated: l.qtyArbitrated ?? '',
+    unitArbitrated: l.unitArbitrated ?? l.unitInvoiced ?? '',
+    priceEdited: false,
     // V1.9-B.2 — pre-fill PU TTC arbitré : override ?? facture (DN-4 pattern étendu)
     unitPriceEuros: (() => {
       const effective = l.unitPriceTtcArbitratedCents ?? l.unitPriceTtcCents
@@ -226,15 +229,25 @@ function beginEditLine(l: SavDetailLine): void {
     pieceToKgWeightG: l.pieceToKgWeightG !== null ? String(l.pieceToKgWeightG) : '',
   }
   lineEdit.startEdit(l.id)
+  focusLineControl(l.id, 'edit-qty-requested')
   toastMessage.value = null
 }
 
 function cancelEditLine(): void {
+  if (lineEdit.savingLineId.value !== null) return
+  lineError.value = null
   const id = lineEdit.editingLineId.value
   lineEdit.cancelEdit()
   // P7 (CR Edge-11) : cleanup draft après annulation.
-  if (id !== null) delete editDraft[id]
+  if (id !== null) {
+    delete editDraft[id]
+    focusLineControl(id, 'edit-line')
+  }
 }
+
+watch(() => sav.value?.status, (status) => {
+  if (status && status !== 'in_progress' && lineEdit.editingLineId.value !== null) cancelEditLine()
+})
 
 // P2 (CR Blind-5) : locale FR — accepter virgule comme séparateur décimal.
 // Défensif : Vue `<input type="number">` peut émettre number ou string selon
@@ -248,45 +261,54 @@ function isEmptyDraftField(v: unknown): boolean {
   return v === '' || v === null || v === undefined
 }
 
-async function saveEditLine(l: SavDetailLine): Promise<void> {
+async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
   const draft = editDraft[l.id]
-  if (!draft) return
+  if (!draft || sav.value?.status !== 'in_progress' || lineEdit.savingLineId.value !== null) return
+  lineError.value = null
+  const row = (event.currentTarget as HTMLElement).closest('tbody')
+  const inputs = row?.querySelectorAll<HTMLInputElement>('input[data-quantity]')
+  const invalid = inputs && Array.from(inputs).find(input => {
+    if (input.validity.badInput) return true
+    if (input.value === '') return input.required
+    const value = Number(input.value)
+    return !Number.isFinite(value) || value < Number(input.min) || value > Number(input.max)
+      || value !== Number(value.toFixed(3))
+  })
+  if (invalid) {
+    const requested = invalid.dataset.quantity === 'requested'
+    lineError.value = {
+      id: l.id,
+      field: invalid.id,
+      message: requested
+        ? 'Saisissez une quantité demandée de 0,001 à 99 999, avec trois décimales maximum.'
+        : 'Saisissez une quantité retenue de 0 à 99 999, avec trois décimales maximum, ou laissez le champ vide.',
+    }
+    invalid.focus()
+    return
+  }
   const patch: Record<string, unknown> = {}
   const qtyReq = parseLocaleNumber(draft.qtyRequested)
   if (Number.isFinite(qtyReq) && qtyReq !== l.qtyRequested) patch['qtyRequested'] = qtyReq
   if (draft.unitRequested && draft.unitRequested !== l.unitRequested)
     patch['unitRequested'] = draft.unitRequested
-  // P3 (CR Blind-6) : qtyInvoiced/unitInvoiced resettables à null via valeur vide.
-  if (isEmptyDraftField(draft.qtyInvoiced)) {
-    if (l.qtyInvoiced !== null) patch['qtyInvoiced'] = null
-  } else {
-    const q = parseLocaleNumber(draft.qtyInvoiced)
-    if (Number.isFinite(q) && q !== l.qtyInvoiced) patch['qtyInvoiced'] = q
+  const quantity = isEmptyDraftField(draft.qtyArbitrated) ? null : parseLocaleNumber(draft.qtyArbitrated)
+  const initialUnit = l.unitArbitrated ?? l.unitInvoiced ?? null
+  const unit = draft.unitArbitrated || (quantity !== null ? l.unitInvoiced : null)
+  if (quantity !== null && !unit) {
+    const field = `edit-unit-arbitrated-${l.id}`
+    lineError.value = { id: l.id, field, message: 'Choisissez une unité pour la quantité retenue.' }
+    focusLineControl(l.id, 'edit-unit-arbitrated')
+    return
   }
-  if (isEmptyDraftField(draft.unitInvoiced)) {
-    if (l.unitInvoiced !== null) patch['unitInvoiced'] = null
-  } else if (draft.unitInvoiced !== l.unitInvoiced) {
-    patch['unitInvoiced'] = draft.unitInvoiced
-  }
-  // V1.9-B — arbitrage opérateur (Row 3 : toujours inclus dans le patch si draft present)
-  if (isEmptyDraftField(draft.qtyArbitrated)) {
-    if (l.qtyArbitrated !== null) patch['qtyArbitrated'] = null
-  } else {
-    const qa = parseLocaleNumber(draft.qtyArbitrated)
-    if (Number.isFinite(qa)) patch['qtyArbitrated'] = qa
-  }
-  if (isEmptyDraftField(draft.unitArbitrated)) {
-    if (l.unitArbitrated !== null) patch['unitArbitrated'] = null
-  } else if (draft.unitArbitrated !== (l.unitArbitrated ?? '')) {
-    patch['unitArbitrated'] = draft.unitArbitrated
-  } else {
-    // unitArbitrated inchangé mais toujours envoyé pour cohérence avec qtyArbitrated
-    if (!isEmptyDraftField(draft.unitArbitrated)) patch['unitArbitrated'] = draft.unitArbitrated
+  if (quantity !== (l.qtyArbitrated ?? null)) {
+    patch['qtyArbitrated'] = quantity
+    if (quantity !== null || unit !== initialUnit) patch['unitArbitrated'] = unit
+  } else if (unit !== initialUnit) {
+    patch['unitArbitrated'] = unit
   }
   // V1.9-B.2 — l'opérateur édite désormais unitPriceTtcArbitratedCents (override Row 3).
   // Le champ unit_price_ttc_cents (Row 2 = facture Pennylane) n'est plus éditable côté UI.
-  // Si la valeur saisie == facture → on persiste quand même l'override (l'opérateur a confirmé).
-  if (!isEmptyDraftField(draft.unitPriceEuros)) {
+  if (draft.priceEdited && !isEmptyDraftField(draft.unitPriceEuros)) {
     const cents = Math.round(parseLocaleNumber(draft.unitPriceEuros) * 100)
     if (Number.isFinite(cents) && cents !== l.unitPriceTtcArbitratedCents)
       patch['unitPriceTtcArbitratedCents'] = cents
@@ -300,16 +322,20 @@ async function saveEditLine(l: SavDetailLine): Promise<void> {
     if (Number.isFinite(g) && g !== l.pieceToKgWeightG) patch['pieceToKgWeightG'] = g
   }
   if (Object.keys(patch).length === 0) {
-    lineEdit.cancelEdit()
+    cancelEditLine()
     return
   }
   const result = await lineEdit.savePatch(l.id, patch)
   if (!result.ok) {
     if (result.error.code === 'VERSION_CONFLICT') {
       toastMessage.value = 'Rechargez, le SAV a été modifié par un autre utilisateur.'
+      lineEdit.cancelEdit()
+      delete editDraft[l.id]
+      lineError.value = { id: l.id, message: 'Le dossier a changé. Vérifiez les valeurs rechargées avant de reprendre.' }
       await refresh()
+      focusLineControl(l.id, 'edit-line')
     } else {
-      toastMessage.value = result.error.message
+      lineError.value = { id: l.id, message: result.error.message }
     }
     return
   }
@@ -321,6 +347,7 @@ async function saveEditLine(l: SavDetailLine): Promise<void> {
   // save a échoué ("rien ne se passe"). Le refresh garantit que Row 3 affiche
   // l'arbitrage saisi + l'avoir/validation à jour.
   await refresh()
+  focusLineControl(l.id, 'edit-line')
 }
 
 async function deleteLineConfirmed(l: SavDetailLine): Promise<void> {
@@ -390,7 +417,15 @@ const canValidate = computed<boolean>(() => {
   const lines = sav.value?.lines ?? []
   return lines.length > 0 && lines.every((l) => l.validationStatus === 'ok')
 })
-const showValidateButton = computed<boolean>(() => sav.value?.status === 'in_progress')
+function allowsTransition(to: SavStatus): boolean {
+  return !!sav.value && isTransitionAllowed(sav.value.status as SavStatus, to)
+}
+const {
+  user: currentUser, loading: currentUserLoading,
+  retryable: identityRetryable, retry: retryIdentity,
+} = useCurrentUser()
+const isOperator = computed(() => currentUser.value?.type === 'operator')
+const showValidateButton = computed(() => isOperator.value && allowsTransition('validated'))
 const validating = ref(false)
 
 // Story V1.13 AC#8 (D-1=a, D-5) — gate « Valider » :
@@ -404,13 +439,16 @@ const validateDisabled = computed<boolean>(
   () => !canValidate.value || !validateGateAllowsPdf.value || validating.value
 )
 const validateTitle = computed<string>(() => {
+  if (!sav.value?.lines.length) return 'Ajoutez une ligne avant de valider'
   if (!canValidate.value) return 'Corrige les lignes en erreur avant de valider'
+  if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier le bon SAV'
+  if (creditNote.value && !hasCreditNotePdf.value) return 'Le PDF du bon SAV doit être disponible avant la validation'
   if (!validateGateAllowsPdf.value) return "Générez d'abord le bon SAV"
   return 'Valider le SAV'
 })
 
 async function validateSav(): Promise<void> {
-  if (!canValidate.value || !validateGateAllowsPdf.value || !sav.value) return
+  if (!showValidateButton.value || validateDisabled.value) return
   await transitionStatus('validated', { onLinesBlocked: () => scrollToFirstBlockingAfterRefresh() })
 }
 
@@ -420,7 +458,6 @@ async function validateSav(): Promise<void> {
 // `transition_sav_status`) reste source de vérité — l'UI propose juste les
 // transitions actuellement valides via `currentAllowedTransitions`.
 const transitioning = ref<SavStatus | null>(null)
-type SavStatus = 'draft' | 'received' | 'in_progress' | 'validated' | 'closed' | 'cancelled'
 
 interface TransitionOptions {
   note?: string
@@ -538,11 +575,9 @@ function isTransitioning(s: SavStatus): boolean {
 
 // Boutons header — lisibilité Vue.
 const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
-const showStartButton = computed<boolean>(() => sav.value?.status === 'received')
-const showCloseButton = computed<boolean>(() => sav.value?.status === 'validated')
-const showCancelButton = computed<boolean>(() =>
-  ['draft', 'received', 'in_progress', 'validated'].includes(sav.value?.status ?? '')
-)
+const showStartButton = computed(() => allowsTransition('in_progress'))
+const showCloseButton = computed(() => allowsTransition('closed'))
+const showCancelButton = computed(() => allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
   await transitionStatus('received')
@@ -568,39 +603,72 @@ async function cancelSav(): Promise<void> {
 // --- Workflow back-office : émission avoir ---------------------------------
 const showEmitCreditButton = computed<boolean>(
   () =>
+    isOperator.value &&
     (sav.value?.status === 'validated' || sav.value?.status === 'in_progress') &&
     !creditNote.value &&
     !creditNoteDegraded.value
 )
-const emitDialogOpen = ref(false)
+const emitDialogSavId = ref<number | null>(null)
 const emitting = ref(false)
 const emitError = ref<string | null>(null)
 const emitBonType = ref<'AVOIR' | 'VIREMENT BANCAIRE' | 'PAYPAL'>('AVOIR')
 
-function openEmitDialog(): void {
+const emitTrigger = ref<HTMLButtonElement | null>(null)
+const emitDialog = ref<HTMLElement | null>(null)
+const workflowHeading = ref<HTMLElement | null>(null)
+
+watch(savId, () => {
+  emitDialogSavId.value = null
+  emitError.value = null
+}, { flush: 'sync' })
+
+async function openEmitDialog(): Promise<void> {
+  if (!showEmitCreditButton.value || !canValidate.value || emitting.value || sav.value?.id !== savId.value) return
   emitError.value = null
   emitBonType.value = 'AVOIR'
-  emitDialogOpen.value = true
+  emitDialogSavId.value = savId.value
+  await nextTick()
+  emitDialog.value?.querySelector<HTMLElement>('input:checked')?.focus()
+}
+
+function trapEmitFocus(event: KeyboardEvent): void {
+  const first = emitDialog.value?.querySelector<HTMLElement>('input:checked')
+  const last = emitDialog.value?.querySelector<HTMLElement>('[data-testid="sav-emit-confirm"]')
+  if (emitting.value) {
+    event.preventDefault()
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last?.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first?.focus()
+  }
 }
 
 // CR F-7 : helper pour ESC / backdrop / bouton Annuler. Bloque pendant
 // l'émission pour éviter une fermeture accidentelle pendant le POST.
-function closeEmitDialog(): void {
+async function closeEmitDialog(): Promise<void> {
   if (emitting.value) return
-  emitDialogOpen.value = false
+  emitDialogSavId.value = null
+  await nextTick()
+  emitTrigger.value?.focus()
 }
 
 async function submitEmit(): Promise<void> {
-  if (!sav.value || emitting.value) return
+  const dossierId = emitDialogSavId.value
+  if (dossierId === null || dossierId !== savId.value || dossierId !== sav.value?.id ||
+      !showEmitCreditButton.value || !canValidate.value || emitting.value) return
+  emitDialog.value?.focus()
   emitting.value = true
   emitError.value = null
   try {
-    const res = await fetch(`/api/sav/${sav.value.id}/credit-notes`, {
+    const res = await fetch(`/api/sav/${dossierId}/credit-notes`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ bon_type: emitBonType.value }),
     })
+    if (emitDialogSavId.value !== dossierId) return
     if (!res.ok) {
       const body = (await res.json().catch(() => null)) as {
         error?: {
@@ -609,13 +677,16 @@ async function submitEmit(): Promise<void> {
           details?: { code?: string; number_formatted?: string }
         }
       } | null
+      if (emitDialogSavId.value !== dossierId) return
       const detailsCode = body?.error?.details?.code
       if (detailsCode === 'CREDIT_NOTE_ALREADY_ISSUED') {
         // CR F-4 : refresh d'abord (pour exposer l'avoir existant côté UI),
         // puis fermer la modale et afficher le toast — l'opérateur voit la
         // section « Avoir émis » immédiatement, plus de cycle de re-clic.
         await refresh()
-        emitDialogOpen.value = false
+        if (emitDialogSavId.value !== dossierId) return
+        maybeStartPdfPoll()
+        emitDialogSavId.value = null
         toastMessage.value = `Un avoir a déjà été émis (n°${body?.error?.details?.number_formatted ?? '?'}).`
         return
       }
@@ -630,15 +701,22 @@ async function submitEmit(): Promise<void> {
       emitError.value = body?.error?.message ?? `Échec émission (HTTP ${res.status}).`
       return
     }
-    emitDialogOpen.value = false
+    emitDialogSavId.value = null
     await refresh()
     // spec credit-note-pdf-regenerate-feedback : la génération PDF est async
     // (waitUntil) ; on poll l'état pour éviter le « en cours » figé à l'infini.
-    maybeStartPdfPoll()
+    if (savId.value === dossierId) maybeStartPdfPoll()
   } catch (e) {
+    if (emitDialogSavId.value !== dossierId) return
     emitError.value = e instanceof Error ? e.message : 'Erreur réseau'
   } finally {
     emitting.value = false
+    await nextTick()
+    if (emitDialogSavId.value === dossierId) {
+      emitDialog.value?.querySelector<HTMLElement>('[data-testid="sav-emit-confirm"]')?.focus()
+    } else if (savId.value === dossierId) {
+      workflowHeading.value?.focus()
+    }
   }
 }
 
@@ -672,6 +750,28 @@ let pdfPollToken = 0
 const creditNotePdfPhase = computed<'ready' | 'pending' | 'failed'>(() =>
   creditNote.value?.pdfWebUrl ? 'ready' : pdfPolling.value ? 'pending' : 'failed'
 )
+
+const accountingInstruction = computed(() => {
+  if (!isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
+  if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier si un avoir a déjà été émis.'
+  if (creditNote.value && !hasCreditNotePdf.value) {
+    const number = creditNote.value.numberFormatted
+    return creditNotePdfPhase.value === 'pending'
+      ? `Avoir ${number} émis. Le PDF est en préparation.`
+      : `Avoir ${number} émis. Relancez la génération de son PDF.`
+  }
+  if (!showValidateButton.value && !showEmitCreditButton.value) return ''
+  if (!sav.value?.lines.length) return 'Ajoutez une ligne au dossier.'
+  if (!canValidate.value) return 'Corrigez les lignes en erreur.'
+  if (showEmitCreditButton.value) return 'Émettre l’avoir attribue un numéro comptable et lance la préparation du PDF.'
+  if (showValidateButton.value) return 'Le PDF de l’avoir est disponible. Vous pouvez valider le SAV.'
+  return ''
+})
+
+async function reloadAccounting(): Promise<void> {
+  await refresh()
+  maybeStartPdfPoll()
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -709,7 +809,7 @@ function maybeStartPdfPoll(): void {
 //     message « lignes ont changé, rechargez » + refresh.
 async function regeneratePdf(opts: { force?: boolean } = {}): Promise<void> {
   const cn = creditNote.value
-  if (!cn || regenerating.value) return
+  if (!isOperator.value || creditNoteDegraded.value || !cn || regenerating.value) return
   const force = opts.force === true
   regenerating.value = true
   regenerateError.value = null
@@ -870,6 +970,14 @@ function imgSrc(file: { id: number; webUrl: string }): string {
   return `${proxyUrl}?_r=${key}`
 }
 
+function formatLineQuantity(quantity: number | null, unit: string | null): string {
+  if (quantity == null) return '—'
+  const plural = quantity >= 2 ? 's' : ''
+  const labels: Record<string, string> = { piece: `pièce${plural}`, liter: `litre${plural}` }
+  const label = unit ? (labels[unit] ?? unit) : '· unité à préciser'
+  return `${quantity.toLocaleString('fr-FR')} ${label}`
+}
+
 function formatEur(cents: number | null | undefined): string {
   if (cents === null || cents === undefined) return '—'
   return (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' })
@@ -1001,7 +1109,7 @@ function backToList(): void {
 }
 
 // --- Story 3.7b — PATTERN-A: useCurrentUser --------------------------------
-const { user: currentUser, loading: currentUserLoading } = useCurrentUser()
+
 
 // --- Story 3.7b — M'assigner -----------------------------------------------
 const assignMeError = ref<string | null>(null)
@@ -1039,90 +1147,89 @@ async function assignMe(): Promise<void> {
 }
 
 // --- Story 3.7b — ComposeCommentForm inline --------------------------------
-// Optimistic comment list (extends comments ref)
-interface OptimisticComment {
-  id: string | number
-  body: string
-  visibility: 'internal' | 'all'
-  createdAt: string
-  authorOperator: { id: number; displayName: string } | null
-  authorMember: null
-}
-
-const optimisticComments = ref<OptimisticComment[]>([])
+const postedComments = ref<SavDetailComment[]>([])
 const composeBody = ref('')
 const composeVisibility = ref<'internal' | 'all'>('internal')
 const composeSubmitting = ref(false)
 const composeError = ref<string | null>(null)
+const publicationUncertain = ref(false)
+function markPublicationUncertain(): void {
+  publicationUncertain.value = true
+  composeError.value = 'Publication non confirmée. Votre brouillon est conservé. Vérifiez les échanges avant de réessayer.'
+}
+let dossierGeneration = 0
 
-// Merged comment list: server comments + optimistic ones
+watch(savId, () => {
+  dossierGeneration++
+  postedComments.value = []
+  composeBody.value = ''
+  composeVisibility.value = 'internal'
+  composeSubmitting.value = false
+  composeError.value = null
+  publicationUncertain.value = false
+}, { flush: 'sync' })
+
+// Keep a confirmed POST visible until a detail response includes the same id.
+watch(comments, (rows) => {
+  const ids = new Set(rows.map(c => c.id))
+  postedComments.value = postedComments.value.filter(c => !ids.has(c.id))
+}, { flush: 'sync' })
 const allComments = computed(() => {
-  // Filter out optimistic entries that have been replaced by real server entries
-  return [...(comments.value ?? []), ...optimisticComments.value]
+  if (!postedComments.value.length) return comments.value
+  const byId = new Map(postedComments.value.map(c => [c.id, c]))
+  for (const c of comments.value) byId.set(c.id, c)
+  return [...byId.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
 })
 
 async function submitComment(): Promise<void> {
-  if (!sav.value || !composeBody.value.trim()) return
+  const body = composeBody.value.trim()
+  if (!sav.value || sav.value.id !== savId.value || !body || composeSubmitting.value) return
+  const generation = dossierGeneration
+  const visibility = composeVisibility.value
   composeError.value = null
+  publicationUncertain.value = false
   composeSubmitting.value = true
-
-  const sentinelId = `optimistic-${Date.now()}`
-  const optimistic: OptimisticComment = {
-    id: sentinelId,
-    body: composeBody.value.trim(),
-    visibility: composeVisibility.value,
-    createdAt: new Date().toISOString(),
-    authorOperator: currentUser.value ? { id: currentUser.value.sub, displayName: 'Vous' } : null,
-    authorMember: null,
-  }
-
-  optimisticComments.value = [...optimisticComments.value, optimistic]
-  const bodyText = composeBody.value.trim()
-  composeBody.value = ''
-
   try {
-    const res = await fetch(`/api/sav/${sav.value.id}/comments`, {
+    const res = await fetch(`/api/sav/${savId.value}/comments`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        body: bodyText,
-        visibility: composeVisibility.value,
-      }),
+      body: JSON.stringify({ body, visibility }),
     })
-    if (!res.ok) {
-      // Rollback optimistic comment
-      optimisticComments.value = optimisticComments.value.filter((c) => c.id !== sentinelId)
-      composeBody.value = bodyText
-      composeError.value = `Erreur lors de l'envoi du commentaire (${res.status}).`
+    if (generation !== dossierGeneration) return
+    if (res.status >= 500 || res.status === 408) {
+      markPublicationUncertain()
       return
     }
-    const data = (await res.json()) as {
-      data: {
+    if (!res.ok) {
+      composeError.value = res.status === 403
+        ? 'Publication refusée. Votre brouillon est conservé.'
+        : `Échec de la publication (${res.status}). Votre brouillon est conservé.`
+      return
+    }
+    const { data } = (await res.json()) as {
+      data: Pick<SavDetailComment, 'createdAt' | 'body' | 'visibility'> & {
         commentId: number
-        createdAt: string
-        visibility: string
-        body: string
-        authorOperator?: { id: number }
+        authorOperator: { id: number }
       }
     }
-    // Replace sentinel with real comment
-    optimisticComments.value = optimisticComments.value.map((c) =>
-      c.id === sentinelId
-        ? {
-            ...c,
-            id: data.data.commentId,
-            createdAt: data.data.createdAt,
-          }
-        : c
-    )
+    if (generation !== dossierGeneration) return
+    postedComments.value.push({
+      id: data.commentId,
+      createdAt: data.createdAt,
+      body: data.body,
+      visibility: data.visibility,
+      authorMember: null,
+      authorOperator: { id: data.authorOperator.id, displayName: 'Vous' },
+    })
+    composeBody.value = ''
+    void refreshExchanges()
   } catch {
-    // Rollback on network error
-    optimisticComments.value = optimisticComments.value.filter((c) => c.id !== sentinelId)
-    composeBody.value = bodyText
-    composeError.value = 'Erreur réseau — réessayez.'
+    if (generation === dossierGeneration) {
+      markPublicationUncertain()
+    }
   } finally {
-    composeSubmitting.value = false
+    if (generation === dossierGeneration) composeSubmitting.value = false
   }
 }
 
@@ -1196,7 +1303,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           — {{ supplierClaim.count }} version{{ supplierClaim.count > 1 ? 's' : '' }}
           — {{ formatEur(supplierClaim.latestTotalImporteCents) }}
           <router-link
-            :to="{ path: `/admin/sav/${sav.id}/demande-fournisseur`, state: { supplierSavId: sav.id, expectedOrder: sav.invoiceSpecialMention } }"
+            :to="{ path: `/admin/sav/${sav.id}/demande-fournisseur`, state: { supplierSavId: sav.id, supplierSavReference: sav.reference, expectedOrder: sav.invoiceSpecialMention } }"
             class="supplier-claim-badge-link"
             data-testid="supplier-claim-badge-link"
           >
@@ -1209,7 +1316,18 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           <span :class="['status-badge', STATUS_COLOR[sav.status] ?? 'bg-gray']">
             {{ STATUS_LABEL[sav.status] ?? sav.status }}
           </span>
-          <div class="workflow-actions" role="group" aria-label="Actions workflow SAV">
+        </div>
+        <h2 ref="workflowHeading" tabindex="-1" class="action-title">Suite du dossier</h2>
+        <p v-if="sav.status === 'closed' || sav.status === 'cancelled'">Ce statut est définitif.</p>
+        <template v-else>
+          <div v-if="identityRetryable" role="status">
+            Les droits de l’opérateur sont momentanément indisponibles.
+            <button type="button" class="workflow-btn" data-testid="retry-identity" @click="retryIdentity">
+              Vérifier à nouveau mes droits
+            </button>
+          </div>
+          <p v-if="accountingInstruction" id="validation-help" role="status">{{ accountingInstruction }}</p>
+          <div v-if="isOperator" class="workflow-actions" role="group" aria-label="Actions workflow SAV">
             <button
               v-if="showReceiveButton"
               type="button"
@@ -1231,11 +1349,29 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
               {{ isTransitioning('in_progress') ? 'Démarrage…' : 'Démarrer le traitement' }}
             </button>
             <button
+              v-if="creditNoteDegraded"
+              data-testid="accounting-reload"
+              type="button"
+              class="workflow-btn workflow-btn--primary"
+              :disabled="loading"
+              @click="reloadAccounting"
+            >
+              Recharger la fiche
+            </button>
+            <a
+              v-else-if="creditNote && !hasCreditNotePdf"
+              class="workflow-btn workflow-btn--primary"
+              href="#credit-note-title"
+            >
+              {{ creditNotePdfPhase === 'pending' ? 'Suivre la génération du PDF' : 'Voir la reprise du PDF' }}
+            </a>
+            <button
               v-if="showValidateButton"
               type="button"
               class="workflow-btn workflow-btn--primary validate-btn"
               :disabled="validateDisabled"
               :title="validateTitle"
+              :aria-describedby="validateDisabled ? 'validation-help' : undefined"
               data-testid="sav-validate-btn"
               @click="validateSav"
             >
@@ -1243,6 +1379,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </button>
             <button
               v-if="showEmitCreditButton"
+              ref="emitTrigger"
               type="button"
               class="workflow-btn workflow-btn--primary"
               :disabled="emitting || !canValidate"
@@ -1277,7 +1414,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
               {{ isTransitioning('cancelled') ? 'Annulation…' : 'Annuler le SAV' }}
             </button>
           </div>
-        </div>
+        </template>
         <dl class="metadata">
           <div>
             <dt>Adhérent</dt>
@@ -1324,8 +1461,14 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </dd>
           </div>
           <div>
-            <dt>Montant avoir</dt>
-            <dd>{{ formatEur(sav.totalAmountCents) }}</dd>
+            <dt>Lignes validées HT</dt>
+            <dd>{{ sav.totalAmountCents == null ? 'Indisponible' : formatEur(sav.totalAmountCents) }}</dd>
+          </div>
+          <div>
+            <dt>Avoir</dt>
+            <dd v-if="creditNoteDegraded">Information indisponible</dd>
+            <dd v-else-if="creditNote"><a href="#credit-note-title">{{ creditNote.numberFormatted }} · {{ formatEur(creditNote.totalTtcCents) }} TTC</a></dd>
+            <dd v-else>Aucun avoir émis</dd>
           </div>
         </dl>
         <!-- Story 3.7b — SavTagsBar avec gestion optimistic -->
@@ -1358,7 +1501,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             type="button"
             :class="['btn-sm', sav.status === 'validated' ? 'cta-primary' : '']"
             data-testid="supplier-claim-btn"
-            @click="router.push({ name: 'admin-sav-demande-fournisseur', params: { id: sav.id }, state: { supplierSavId: sav.id, prepareSupplier: sav.status === 'validated', expectedOrder: sav.invoiceSpecialMention } })"
+            @click="router.push({ name: 'admin-sav-demande-fournisseur', params: { id: sav.id }, state: { supplierSavId: sav.id, supplierSavReference: sav.reference, prepareSupplier: sav.status === 'validated', expectedOrder: sav.invoiceSpecialMention } })"
           >
             {{
               sav.status === 'validated'
@@ -1378,23 +1521,20 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
       <!-- Lignes -->
       <section class="card" aria-labelledby="lines-title">
         <h2 id="lines-title">Lignes du SAV</h2>
+        <div class="lines-scroll" role="region" aria-label="Lignes du dossier" tabindex="0">
         <table class="lines-table" role="table">
           <thead>
             <tr>
               <th scope="col">#</th>
               <th scope="col">Code</th>
               <th scope="col">Produit</th>
-              <th scope="col">Qté demandée</th>
-              <th scope="col">Qté facturée</th>
+              <th scope="col">Quantité</th>
+              <th scope="col">Avoir TTC</th>
               <th scope="col">PU TTC</th>
               <!-- Story 4.8 — colonnes prix fournisseur + marge -->
               <th scope="col">PU achat HT</th>
               <th scope="col">Marge unit. HT</th>
               <th scope="col">Coef.</th>
-              <!-- V1.11 AC#5 — Avoir affiché en TTC (cohérent PDF avoir).
-                   Helper `creditTtcCentsLine` (mirror du helper PDF, dette
-                   tracée CR 8.7 : factorisation V2 si réutilisé ailleurs). -->
-              <th scope="col">Avoir TTC</th>
               <th scope="col">Validation</th>
               <th scope="col">Actions</th>
             </tr>
@@ -1416,8 +1556,8 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           >
             <!-- Row 1 — Demande adhérent (voix du client, fond gris italique) -->
             <tr class="sav-line-request" :data-testid="`sav-line-${l.id}-request-row`">
-              <td>{{ l.lineNumber ?? l.position }}</td>
-              <td>{{ l.productCodeSnapshot }}</td>
+              <td data-label="Ligne">{{ l.lineNumber ?? l.position }}</td>
+              <td data-label="Code">{{ l.productCodeSnapshot }}</td>
               <td>{{ l.productNameSnapshot }}</td>
               <!-- Qté demandée + unité demandée (V1.x-B — l'unité est éditable en
                    cas d'erreur de capture, reste la voix du client). -->
@@ -1426,16 +1566,22 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   v-if="lineEdit.editingLineId.value === l.id && editDraft[l.id]"
                   class="cell-pair"
                 >
+                  <label :for="`edit-qty-requested-${l.id}`" class="quantity-label">Demandé</label>
                   <input
+                    :id="`edit-qty-requested-${l.id}`"
+                    data-quantity="requested"
+                    :aria-invalid="lineError?.field === `edit-qty-requested-${l.id}` || undefined"
+                    :aria-describedby="lineError?.field === `edit-qty-requested-${l.id}` ? `line-error-${l.id}` : undefined"
+                    required
                     v-model="editDraft[l.id]!.qtyRequested"
                     type="number"
                     min="0.001"
                     max="99999"
                     step="0.001"
-                    :aria-label="`Quantité demandée, ligne ${l.lineNumber ?? l.position}`"
+                    :aria-label="`Demandé, quantité, ligne ${l.lineNumber ?? l.position}`"
                     class="cell-input"
                     :data-testid="`edit-qty-requested-${l.id}`"
-                    @keydown.enter.prevent="saveEditLine(l)"
+                    @keydown.enter.prevent="saveEditLine(l, $event)"
                     @keydown.esc.prevent="cancelEditLine"
                   />
                   <select
@@ -1449,12 +1595,12 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                     <option value="liter">litre</option>
                   </select>
                 </span>
-                <span v-else>{{ l.qtyRequested }} {{ l.unitRequested }}</span>
+                <span v-else><span class="quantity-label">Demandé</span> {{ formatLineQuantity(l.qtyRequested, l.unitRequested) }}</span>
               </td>
-              <!-- V1.9-B — colspan=8 : colonnes 5-12 — motif demande adhérent (requestReason) + commentaire.
+              <!-- V1.9-B — colspan=7 : colonnes 5-11 — motif demande adhérent (requestReason) + commentaire.
                    reason-pill (badge ambre) si requestReason set, sinon fallback stub italic gris.
                    requestComment affiché si set. (AC#3.2, AC#3.3) -->
-              <td colspan="8" class="line-request-context">
+              <td colspan="7" class="line-request-context">
                 <template v-if="l.requestReason || l.requestComment">
                   <span v-if="l.requestReason" class="reason-pill">{{ l.requestReason }}</span>
                   <span v-if="l.requestComment" class="comment-text">{{ l.requestComment }}</span>
@@ -1465,24 +1611,19 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <!-- Row 2 — Facturé read-only (voix Pennylane, fond subtle gris italique) V1.9-B NEW
                  V1.9-B.2 : PU TTC facture exposé colonne 6 (séparé de Row 3 arbitrage) -->
             <tr class="sav-line-invoiced" :data-testid="`sav-line-${l.id}-invoiced-row`">
-              <!-- Colonnes 1-4 vides (alignement avec Row 1) -->
               <td></td>
               <td></td>
               <td></td>
-              <td></td>
-              <!-- Qté facturée (colonne 5) — 100% read-only D-3 (jamais d'input, même en édition) -->
               <td>
-                <span>
-                  {{ l.qtyInvoiced ?? '—' }}
-                  {{ l.qtyInvoiced !== null ? (l.unitInvoiced ?? l.unitRequested) : '' }}
-                </span>
+                <span class="quantity-label">Facturé</span>
+                {{ formatLineQuantity(l.qtyInvoiced, l.unitInvoiced) }}
               </td>
+              <td></td>
               <!-- PU TTC facture (colonne 6) — V1.9-B.2 read-only Pennylane -->
-              <td>
+              <td data-label="PU TTC facturé">
                 <span>{{ formatEur(l.unitPriceTtcCents) }}</span>
               </td>
-              <!-- Colonnes 7-12 vides (alignement) -->
-              <td></td>
+              <!-- Colonnes restantes -->
               <td></td>
               <td></td>
               <td></td>
@@ -1491,55 +1632,63 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </tr>
             <!-- Row 3 — Arbitrage opérateur (fond blanc, font-weight 500) — RENOMMÉ from sav-line-validation -->
             <tr class="sav-line-arbitration" :data-testid="`sav-line-${l.id}-arbitration-row`">
-              <!-- Colonnes 1-4 vides (alignement avec Row 1 et Row 2) -->
               <td></td>
               <td></td>
               <td></td>
-              <td></td>
-              <!-- Qté arbitrée (colonne 5) — éditable en mode édition (AC#4.3) -->
               <td>
                 <span
                   v-if="lineEdit.editingLineId.value === l.id && editDraft[l.id]"
                   class="cell-pair"
                 >
+                  <label :for="`edit-qty-arbitrated-${l.id}`" class="quantity-label">Retenu</label>
                   <input
+                    :id="`edit-qty-arbitrated-${l.id}`"
+                    data-quantity="arbitrated"
+                    :aria-invalid="lineError?.field === `edit-qty-arbitrated-${l.id}` || undefined"
+                    :aria-describedby="lineError?.field === `edit-qty-arbitrated-${l.id}` ? `line-error-${l.id}` : undefined"
                     v-model="editDraft[l.id]!.qtyArbitrated"
                     type="number"
                     min="0"
                     max="99999"
                     step="0.001"
                     placeholder="—"
-                    :aria-label="`Quantité arbitrée, ligne ${l.lineNumber ?? l.position}`"
+                    :aria-label="`Retenu, quantité, ligne ${l.lineNumber ?? l.position}`"
                     class="cell-input"
                     :data-testid="`edit-qty-arbitrated-${l.id}`"
-                    @keydown.enter.prevent="saveEditLine(l)"
+                    @keydown.enter.prevent="saveEditLine(l, $event)"
                     @keydown.esc.prevent="cancelEditLine"
                   />
                   <select
+                    :id="`edit-unit-arbitrated-${l.id}`"
+                    :aria-invalid="lineError?.field === `edit-unit-arbitrated-${l.id}` || undefined"
+                    :aria-describedby="lineError?.field === `edit-unit-arbitrated-${l.id}` ? `line-error-${l.id}` : undefined"
                     v-model="editDraft[l.id]!.unitArbitrated"
                     class="cell-select"
-                    :aria-label="`Unité arbitrée, ligne ${l.lineNumber ?? l.position}`"
+                    :aria-label="`Unité retenue, ligne ${l.lineNumber ?? l.position}`"
                     :data-testid="`edit-unit-arbitrated-${l.id}`"
                   >
-                    <option value="">—</option>
+                    <option v-if="!l.unitInvoiced" value="">—</option>
                     <option value="kg">kg</option>
                     <option value="piece">pièce</option>
                     <option value="liter">litre</option>
                   </select>
                 </span>
                 <span v-else>
-                  <span v-if="l.qtyArbitrated !== null" style="font-weight: 500">
-                    {{ l.qtyArbitrated }} {{ l.unitArbitrated }}
-                  </span>
-                  <span v-else style="font-style: italic; color: #6b7280">—</span>
+                  <span class="quantity-label">Retenu</span>
+                  {{ formatLineQuantity(l.qtyArbitrated, l.unitArbitrated ?? l.unitInvoiced) }}
                 </span>
+              </td>
+              <td class="line-credit">
+                <span class="quantity-label">Avoir TTC<span v-if="lineEdit.editingLineId.value === l.id"> enregistré</span></span>
+                {{ formatEur(creditTtcCentsLine(l)) }}
               </td>
               <!-- PU TTC arbitré (colonne 6) — V1.9-B.2 override opérateur
                    Affichage non-édition : override si set, sinon vide (la facture est Row 2) -->
-              <td>
+              <td data-label="PU TTC arbitré">
                 <input
                   v-if="lineEdit.editingLineId.value === l.id && editDraft[l.id]"
                   v-model="editDraft[l.id]!.unitPriceEuros"
+                  @input="editDraft[l.id]!.priceEdited = true"
                   type="number"
                   min="0"
                   max="999999.99"
@@ -1548,7 +1697,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   :aria-label="`Prix unitaire TTC arbitré, ligne ${l.lineNumber ?? l.position}`"
                   class="cell-input"
                   :data-testid="`edit-unit-price-arbitrated-${l.id}`"
-                  @keydown.enter.prevent="saveEditLine(l)"
+                  @keydown.enter.prevent="saveEditLine(l, $event)"
                   @keydown.esc.prevent="cancelEditLine"
                 />
                 <span v-else>
@@ -1563,7 +1712,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 </span>
               </td>
               <!-- Story 4.8 — PU achat HT (colonne 7, avec tooltip supplier_reference) -->
-              <td>
+              <td data-label="PU achat HT">
                 <span
                   :title="
                     l.supplierReference ? `Réf. fournisseur : ${l.supplierReference}` : undefined
@@ -1573,7 +1722,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 </span>
               </td>
               <!-- Story 4.8 — Marge unit. HT (colonne 8, positif=vert, négatif=rouge, null=gris) -->
-              <td>
+              <td data-label="Marge unit. HT">
                 <span
                   v-if="unitMarginHtCents(l) !== null"
                   :class="{
@@ -1586,7 +1735,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 <span v-else class="margin-null">—</span>
               </td>
               <!-- Coefficient (colonne 9) -->
-              <td>
+              <td data-label="Coefficient">
                 <input
                   v-if="lineEdit.editingLineId.value === l.id && editDraft[l.id]"
                   v-model="editDraft[l.id]!.creditCoefficient"
@@ -1596,7 +1745,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   step="0.01"
                   :aria-label="`Coefficient avoir, ligne ${l.lineNumber ?? l.position}`"
                   class="cell-input"
-                  @keydown.enter.prevent="saveEditLine(l)"
+                  @keydown.enter.prevent="saveEditLine(l, $event)"
                   @keydown.esc.prevent="cancelEditLine"
                 />
                 <span v-else>
@@ -1606,12 +1755,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   }}
                 </span>
               </td>
-              <!-- Avoir TTC (colonne 10) V1.11 AC#5
-                   Affiche TTC = round(HT × (1 + bp/10000)) half-up.
-                   `—` si creditAmountCents ou vatRateBpSnapshot null
-                   (pattern ghost line aligné avec PDF AC#2). -->
-              <td>{{ formatEur(creditTtcCentsLine(l)) }}</td>
-              <!-- Validation (colonne 11) -->
+              <!-- Validation -->
               <td>
                 <span
                   :class="[
@@ -1623,15 +1767,15 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   {{ l.validationStatus }}
                 </span>
               </td>
-              <!-- Actions (colonne 12) -->
+              <!-- Actions -->
               <td class="actions-cell">
                 <span v-if="lineEdit.editingLineId.value === l.id" class="actions-pair">
                   <button
                     type="button"
-                    class="btn-sm"
-                    :disabled="lineEdit.savingLineId.value !== null"
+                    class="btn-sm line-save"
+                    :disabled="lineEdit.savingLineId.value !== null || sav.status !== 'in_progress'"
                     :data-testid="`save-line-${l.id}`"
-                    @click="saveEditLine(l)"
+                    @click="saveEditLine(l, $event)"
                   >
                     Enregistrer
                   </button>
@@ -1649,6 +1793,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                     type="button"
                     class="btn-sm"
                     :disabled="sav.status !== 'in_progress'"
+                    :id="`edit-line-${l.id}`"
                     :data-testid="`edit-line-${l.id}`"
                     @click="beginEditLine(l)"
                   >
@@ -1666,6 +1811,11 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 </span>
               </td>
             </tr>
+            <tr v-if="lineError?.id === l.id">
+              <td colspan="11">
+                <p :id="`line-error-${l.id}`" class="line-edit-error" role="alert">{{ lineError.message }}</p>
+              </td>
+            </tr>
             <!-- Row 4 (optionnel) — poids unité (g) visible si to_calculate + édition.
                  Reste dans le même <tbody class="sav-line-group"> (Story 3.6 pattern preserved). -->
             <tr
@@ -1676,7 +1826,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
               "
               class="edit-extra-row"
             >
-              <td colspan="12">
+              <td colspan="11">
                 <label class="extra-label">
                   Poids unité (g)
                   <input
@@ -1688,7 +1838,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                     :aria-label="`Poids unité en grammes, ligne ${l.lineNumber ?? l.position}`"
                     class="cell-input"
                     data-testid="edit-piece-to-kg-weight-g"
-                    @keydown.enter.prevent="saveEditLine(l)"
+                    @keydown.enter.prevent="saveEditLine(l, $event)"
                     @keydown.esc.prevent="cancelEditLine"
                   />
                 </label>
@@ -1698,10 +1848,11 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           <!-- Empty state — wrap dans <tbody> séparé pour cohérence HTML5 multi-tbody -->
           <tbody v-if="sav.lines.length === 0" class="sav-line-empty">
             <tr>
-              <td colspan="12" class="empty">Aucune ligne sur ce SAV.</td>
+              <td colspan="11" class="empty">Aucune ligne sur ce SAV.</td>
             </tr>
           </tbody>
         </table>
+        </div>
 
         <!-- Story 4.8 — Footer marge totale HT estimée (AC #5) -->
         <div
@@ -1759,7 +1910,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
         aria-labelledby="credit-note-title"
         data-testid="sav-credit-note-issued"
       >
-        <h2 id="credit-note-title">Avoir émis</h2>
+        <h2 id="credit-note-title" tabindex="-1">Avoir émis</h2>
         <dl class="credit-note-dl">
           <div>
             <dt>Numéro</dt>
@@ -1772,6 +1923,18 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           <div>
             <dt>Émis le</dt>
             <dd>{{ formatDateTime(creditNote.issuedAt) }}</dd>
+          </div>
+          <div>
+            <dt>Sous-total HT</dt>
+            <dd>{{ formatEur(creditNote.totalHtCents) }}</dd>
+          </div>
+          <div>
+            <dt>Remise HT</dt>
+            <dd>{{ formatEur(creditNote.discountCents) }}</dd>
+          </div>
+          <div>
+            <dt>TVA</dt>
+            <dd>{{ formatEur(creditNote.vatCents) }}</dd>
           </div>
           <div>
             <dt>Total TTC</dt>
@@ -1800,6 +1963,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                PDF). Confirmation obligatoire (`confirmFn`). -->
           <button
             type="button"
+            v-if="isOperator && !creditNoteDegraded"
             class="credit-note-force-regenerate-btn"
             :disabled="regenerating"
             data-testid="credit-note-force-regenerate-btn"
@@ -1829,6 +1993,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           </p>
           <button
             type="button"
+            v-if="isOperator && !creditNoteDegraded"
             class="credit-note-regenerate-btn"
             :disabled="regenerating"
             data-testid="credit-note-regenerate-btn"
@@ -1843,11 +2008,14 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
            fermer (cohérent contract `aria-modal=true`). Le clic sur la modale
            elle-même ne propage pas (`@click.stop`). -->
       <div
-        v-if="emitDialogOpen"
+        v-if="emitDialogSavId === savId && isOperator"
+        ref="emitDialog"
         class="modal-backdrop"
         role="dialog"
         aria-modal="true"
         aria-labelledby="emit-dialog-title"
+        aria-describedby="emit-consequence"
+        @keydown.tab="trapEmitFocus"
         data-testid="sav-emit-dialog"
         tabindex="-1"
         @click.self="closeEmitDialog"
@@ -1855,14 +2023,15 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
       >
         <div class="modal" @click.stop>
           <h2 id="emit-dialog-title">Émettre l’avoir</h2>
-          <p class="modal-info">
-            Numéro d’avoir attribué automatiquement. Le PDF sera généré en arrière-plan.
+          <p id="emit-consequence" class="modal-info">
+            La confirmation émet un avoir numéroté pour ce dossier. Son PDF sera généré en arrière-plan.
           </p>
           <fieldset class="emit-bon-type" :disabled="emitting">
             <legend>Type de bon</legend>
             <label
               ><input
                 v-model="emitBonType"
+                name="emit-bon-type"
                 type="radio"
                 value="AVOIR"
                 data-testid="emit-bon-type-AVOIR"
@@ -1872,6 +2041,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <label
               ><input
                 v-model="emitBonType"
+                name="emit-bon-type"
                 type="radio"
                 value="VIREMENT BANCAIRE"
                 data-testid="emit-bon-type-VIREMENT"
@@ -1881,6 +2051,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <label
               ><input
                 v-model="emitBonType"
+                name="emit-bon-type"
                 type="radio"
                 value="PAYPAL"
                 data-testid="emit-bon-type-PAYPAL"
@@ -1897,12 +2068,12 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </button>
             <button
               type="button"
-              class="btn-primary"
+              class="workflow-btn workflow-btn--primary"
               :disabled="emitting"
               data-testid="sav-emit-confirm"
               @click="submitEmit"
             >
-              {{ emitting ? 'Émission…' : 'Émettre' }}
+              {{ emitting ? 'Émission…' : 'Confirmer l’émission' }}
             </button>
           </div>
         </div>
@@ -1933,6 +2104,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             >Voir la 1re ligne bloquante</a
           >
         </div>
+        <p v-if="preview.anyLineBlocking.value">Les totaux de l’aperçu portent sur les lignes calculables.</p>
         <dl class="preview-totals">
           <div>
             <dt>Sous-total HT</dt>
@@ -1960,7 +2132,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
 
       <!-- Fichiers -->
       <section class="card" aria-labelledby="files-title">
-        <h2 id="files-title">Fichiers ({{ sav.files.length }})</h2>
+        <h2 id="files-title">Pièces jointes ({{ sav.files.length }})</h2>
         <!-- Story 3.7b — OperatorFileUploader -->
         <OperatorFileUploader :sav-id="sav.id" @uploaded="refresh" />
         <div v-if="sav.files.length === 0" class="empty">Aucun fichier joint.</div>
@@ -2022,6 +2194,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                     : 'Opérateur'
               }}</span
             >
+            <span v-else class="file-meta">Provenance non renseignée</span>
             <p class="file-meta">{{ formatBytes(f.sizeBytes) }}</p>
             <!-- UAT V1.8 — bouton "Ouvrir" passe par le proxy backend
                  /api/sav/files/:id/download (extension PATTERN-V5) au lieu
@@ -2032,6 +2205,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
               :href="`/api/sav/files/${f.id}/download`"
               target="_blank"
               rel="noopener noreferrer"
+              :aria-label="`Ouvrir ${f.originalFilename} (nouvel onglet)`"
               >Ouvrir</a
             >
             <span v-else class="link-unsafe" :title="`Lien non fiable : ${f.webUrl}`"
@@ -2043,7 +2217,11 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
 
       <!-- Commentaires -->
       <section class="card" aria-labelledby="comments-title">
-        <h2 id="comments-title">Commentaires ({{ allComments.length }})</h2>
+        <h2 id="comments-title">Commentaires<span v-if="!commentsDegraded"> ({{ allComments.length }})</span></h2>
+        <p v-if="commentsDegraded" class="read-warning" role="status">
+          Impossible de charger les commentaires.
+          <button type="button" :disabled="loading" @click="refreshExchanges">Réessayer la lecture</button>
+        </p>
         <ul v-if="allComments.length > 0" class="comments">
           <li v-for="c in allComments" :key="c.id" class="comment">
             <div class="avatar" aria-hidden="true">
@@ -2052,7 +2230,9 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <div class="body">
               <header>
                 <strong>{{ c.authorOperator?.displayName ?? memberName(c.authorMember) }}</strong>
-                <span v-if="c.visibility === 'internal'" class="badge-internal">interne</span>
+                <span v-if="c.visibility === 'internal'" class="badge-internal">Note interne · équipe SAV</span>
+                <span v-else-if="c.visibility === 'all'" class="badge-shared">Partagé avec l’adhérent</span>
+                <span v-else>Visibilité non renseignée</span>
                 <time :datetime="c.createdAt">{{ timeRelative(c.createdAt) }}</time>
               </header>
               <!-- JAMAIS v-html — body interpolé safely -->
@@ -2060,7 +2240,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </div>
           </li>
         </ul>
-        <p v-else class="empty">Aucun commentaire pour ce SAV.</p>
+        <p v-else-if="!commentsDegraded" class="empty">Aucun commentaire pour ce SAV.</p>
 
         <!-- Story 3.7b — ComposeCommentForm inline (AC #6.2) -->
         <form class="compose-form" @submit.prevent="submitComment">
@@ -2071,7 +2251,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             placeholder="Saisir un commentaire..."
             :disabled="composeSubmitting"
           />
-          <fieldset class="compose-visibility">
+          <fieldset class="compose-visibility" :disabled="composeSubmitting">
             <legend>Visibilité</legend>
             <label class="radio-label">
               <input
@@ -2080,7 +2260,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 value="internal"
                 name="compose-visibility"
               />
-              Interne (opérateurs)
+              Équipe SAV uniquement
             </label>
             <label class="radio-label">
               <input
@@ -2089,9 +2269,10 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 value="all"
                 name="compose-visibility"
               />
-              Adhérent + opérateurs
+              Adhérent et équipe SAV
             </label>
           </fieldset>
+          <p class="audience-hint" role="status">{{ composeVisibility === 'internal' ? 'Seule l’équipe SAV pourra lire cette note.' : 'L’adhérent pourra lire ce message avec l’équipe SAV.' }}</p>
           <button
             type="submit"
             class="btn-primary"
@@ -2101,14 +2282,20 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           </button>
           <div v-if="composeError" class="compose-error" role="alert">
             {{ composeError }}
-            <button type="button" class="toast-close" @click="composeError = null">×</button>
+            <button v-if="publicationUncertain" type="button" :disabled="loading" @click="refreshExchanges">Relire les échanges</button>
+            <button type="button" aria-label="Fermer le message" @click="composeError = null">×</button>
           </div>
         </form>
       </section>
 
       <!-- Audit trail -->
       <section class="card" aria-labelledby="audit-title">
-        <h2 id="audit-title">Historique ({{ auditTrail.length }})</h2>
+        <h2 id="audit-title">Historique<span v-if="!auditDegraded"> ({{ auditTrail.length }})</span></h2>
+        <p v-if="auditDegraded" class="read-warning" role="status">
+          Impossible de charger l’historique.
+          <button type="button" :disabled="loading" @click="refreshExchanges">Réessayer la lecture</button>
+        </p>
+        <p v-else-if="auditTruncated" class="read-warning">Affichage limité aux {{ auditTrail.length }} événements les plus récents.</p>
         <ol v-if="auditTrail.length > 0" class="audit">
           <li v-for="event in auditTrail" :key="event.id">
             <time :datetime="event.createdAt">{{ formatDateTime(event.createdAt) }}</time>
@@ -2120,7 +2307,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </ul>
           </li>
         </ol>
-        <p v-else class="empty">Aucun événement enregistré.</p>
+        <p v-else-if="!auditDegraded" class="empty">Aucun événement enregistré.</p>
       </section>
     </template>
   </main>
@@ -2144,7 +2331,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
 .breadcrumb a:focus-visible,
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid #0066cc;
+  outline: 2px solid #80400b;
   outline-offset: 2px;
 }
 .card {
@@ -2157,6 +2344,7 @@ a:focus-visible {
 .card h1 {
   margin: 0 0 0.5rem;
 }
+.card h2, .modal h2 { color: #30200e; }
 .card h2 {
   margin: 0 0 0.75rem;
   font-size: 1.125rem;
@@ -2253,7 +2441,7 @@ a:focus-visible {
 }
 .lines-table th:nth-child(5),
 .lines-table td:nth-child(5) {
-  min-width: 145px; /* Qté facturée + select unité */
+  min-width: 95px; /* Avoir TTC */
 }
 .lines-table th:nth-child(6),
 .lines-table td:nth-child(6) {
@@ -2320,9 +2508,7 @@ a:focus-visible {
 .file-name {
   font-weight: 600;
   margin: 0.25rem 0 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .file-meta {
   color: #666;
@@ -2341,8 +2527,8 @@ a:focus-visible {
   text-transform: uppercase;
 }
 .file-source-badge--capture {
-  background: #dbeafe;
-  color: #1e40af;
+  background: #f8eedf;
+  color: #664626;
 }
 .file-source-badge--member-add {
   background: #dcfce7;
@@ -2373,7 +2559,7 @@ a:focus-visible {
   width: 2rem;
   height: 2rem;
   border-radius: 50%;
-  background: #0066cc;
+  background: #506133;
   color: white;
   display: flex;
   align-items: center;
@@ -2383,10 +2569,12 @@ a:focus-visible {
   font-size: 0.75rem;
 }
 .comment .body {
+  min-width: 0;
   flex: 1;
 }
 .comment header {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: baseline;
   font-size: 0.875rem;
@@ -2407,6 +2595,24 @@ a:focus-visible {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.badge-shared {
+  background: #e8f1de;
+  color: #314c20;
+  padding: 0 0.375rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+}
+.audience-hint, .read-warning {
+  margin: 0.25rem 0;
+  color: #594322;
+}
+.compose-form .btn-primary {
+  background: #ef922d;
+  border-color: #9b520f;
+  color: #30200e;
+  align-self: flex-start;
+}
+.compose-form .btn-primary:disabled { opacity: 0.65; }
 .compose-placeholder {
   margin-top: 1rem;
   padding: 0.75rem;
@@ -2538,6 +2744,11 @@ a:focus-visible {
 }
 
 /* Story 3.6b — édition inline + bouton Valider */
+.header.card { border-top: 5px solid var(--main-orange, #e88a23); }
+.header h1 { color: #30200e; overflow-wrap: anywhere; }
+.header .action-title { margin: 1rem 0 .5rem; }
+.lines-scroll { overflow-x: auto; }
+.lines-scroll:focus-visible { outline: 2px solid #80400b; }
 .header-title-row {
   display: flex;
   align-items: center;
@@ -2559,18 +2770,18 @@ a:focus-visible {
   border: 1px solid transparent;
 }
 .workflow-btn--primary {
-  background: #16a34a;
-  color: white;
-  border-color: #15803d;
+  background: var(--main-orange, #e88a23);
+  color: #30200e;
+  border-color: #af6820;
 }
 .workflow-btn--primary:hover:not(:disabled) {
-  background: #15803d;
+  background: #ed983a;
 }
 .workflow-btn--primary:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-  background: #86efac;
-  border-color: #86efac;
+  background: #ece6df;
+  border-color: #84796d;
 }
 .workflow-btn--ghost {
   background: white;
@@ -2584,6 +2795,11 @@ a:focus-visible {
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* Garder la cible du lien visible sous l’en-tête fixe. */
+#credit-note-title {
+  scroll-margin-top: 5rem;
+}
+
 /* Section avoir émis */
 .credit-note-issued {
   border-left: 4px solid #16a34a;
@@ -2686,7 +2902,10 @@ a:focus-visible {
   background: white;
   border-radius: 8px;
   padding: 1.5rem;
+  box-sizing: border-box;
   width: min(420px, 95vw);
+  max-height: 95dvh;
+  overflow-y: auto;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
 }
 .modal h2 {
@@ -2732,6 +2951,26 @@ a:focus-visible {
   justify-content: flex-end;
   gap: 0.5rem;
 }
+.line-credit { font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .lines-table, .lines-table tbody { display: block; }
+  .lines-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .lines-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lines-table tr td { min-width: 0; overflow-wrap: anywhere; }
+  .lines-table td:empty { display: none; }
+  .lines-table td[colspan], .lines-table .actions-cell, .sav-line-request td:nth-child(3),
+  .sav-line-request td:nth-child(4), .sav-line-arbitration td:nth-child(4) { grid-column: 1 / -1; }
+  .lines-table [data-label]::before {
+    display: block;
+    font-size: .75rem;
+    font-style: normal;
+    font-weight: 600;
+    color: #563916;
+  }
+  .lines-table [data-label]::before { content: attr(data-label); }
+  .lines-table .cell-pair { width: 100%; grid-template-columns: 1fr 1fr; }
+  .lines-table tbody + tbody { margin-top: 1rem; }
+}
 .cell-input,
 .cell-select {
   width: 100%;
@@ -2744,7 +2983,7 @@ a:focus-visible {
 }
 .cell-input:focus-visible,
 .cell-select:focus-visible {
-  outline: 2px solid #0066cc;
+  outline: 2px solid #80400b;
   outline-offset: 1px;
 }
 .actions-cell {
@@ -2755,8 +2994,17 @@ a:focus-visible {
   gap: 0.25rem;
   flex-wrap: wrap;
 }
+.quantity-label {
+  display: block;
+  grid-column: 1 / -1;
+  font-style: normal;
+  white-space: normal;
+}
+.quantity-label { font-weight: 600; color: #30200e; }
+.line-edit-error { color: #842c16; margin: 0; white-space: normal; }
 .cell-pair {
-  display: inline-flex;
+  display: inline-grid;
+  grid-template-columns: auto auto;
   gap: 0.25rem;
   align-items: center;
 }
@@ -2771,6 +3019,8 @@ a:focus-visible {
 .btn-sm:hover:not(:disabled) {
   background: #f3f4f6;
 }
+.btn-sm.line-save { background: #ef922d; border-color: #9b520f; color: #30200e; }
+.btn-sm.line-save:hover:not(:disabled) { background: #e38724; }
 .btn-sm:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -2833,7 +3083,7 @@ tbody.sav-line-group:nth-of-type(even) tr.sav-line-arbitration td {
 tbody.sav-line-group[data-blocking='true'] > tr > td:first-child {
   box-shadow: inset 4px 0 0 var(--c-error, #dc2626);
 }
-/* Libellé contextuel Row 1 colspan=8 : italic muted */
+/* Libellé contextuel Row 1 colspan=7 : italic muted */
 .line-request-context {
   font-style: italic;
   color: #9ca3af;

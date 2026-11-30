@@ -153,8 +153,9 @@ const mockFacture = {
 // Helper createWrapper (pattern identique aux 2 specs existants)
 // ---------------------------------------------------------------------------
 
-const createWrapper = (props = {}) =>
+const createWrapper = (props = {}, attachTo?: HTMLElement) =>
   mount(WebhookItemsList, {
+    ...(attachTo ? { attachTo } : {}),
     props: {
       items: [...mockItems],
       facture: { ...mockFacture },
@@ -217,13 +218,162 @@ describe('WebhookItemsList.vue — H-05 Upload OneDrive flow (AC#1 / AC#2 / AC#3
 
     // Défaut happy path pour getFolderShareLink et submitSavWebhook
     mockGetFolderShareLink.mockResolvedValue('https://mock-sharepoint.local/folder')
-    mockSubmitSavWebhook.mockResolvedValue({ success: true })
+    mockSubmitSavWebhook.mockResolvedValue({ data: { savId: 13 } })
   })
 
   afterEach(() => {
     if (wrapper) wrapper.unmount()
     vi.useRealTimers()
   })
+
+  it('attend la capture unique, conserve la photo et confirme après la reprise réussie', async () => {
+    wrapper = createWrapper({}, document.body)
+    const photo = createMockImageFile()
+    prepareFillledForm(wrapper.vm, 0, photo)
+    mockUploadToBackend.mockResolvedValue({
+      webUrl: 'https://test.invalid/photo',
+      itemId: MOCK_GRAPH_ID_1,
+    })
+    const second = createMockImageFile('photo-2.jpg')
+    wrapper.vm.getSavForm(0).images.push({ file: second })
+    let finishPhoto!: (value: unknown) => void
+    mockUploadToBackend
+      .mockResolvedValueOnce({ webUrl: 'https://test.invalid/1', itemId: MOCK_GRAPH_ID_1 })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishPhoto = resolve
+          })
+      )
+    let fail!: (error: Error) => void
+    let succeed!: (value: unknown) => void
+    mockSubmitSavWebhook
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            succeed = resolve
+          })
+      )
+    await wrapper.vm.$nextTick()
+    const button = wrapper.get('[data-test="sav-submit-bar"] button')
+    await Promise.all([button.trigger('click'), button.trigger('click')])
+    await flushPromises()
+    expect(wrapper.get('progress').attributes()).toMatchObject({ value: '1', max: '2' })
+    expect(mockSubmitSavWebhook).not.toHaveBeenCalled()
+    finishPhoto({ webUrl: 'https://test.invalid/2', itemId: MOCK_GRAPH_ID_1 })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mockSubmitSavWebhook).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[role="status"]').text()).toContain('En attente')
+    expect(wrapper.emitted('sav-submitted')).toBeUndefined()
+    fail(new Error('Interruption simulée'))
+    await flushPromises()
+    expect(document.activeElement).toBe(button.element)
+    expect(wrapper.get('[role="alert"]').text()).toContain('Envoi interrompu')
+    expect(wrapper.get('section').text()).toContain(photo.name)
+    await button.trigger('click')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mockSubmitSavWebhook).toHaveBeenCalledTimes(2)
+    expect(mockUploadToBackend).toHaveBeenCalledTimes(2)
+    expect(mockGetFolderShareLink.mock.calls[1]).toEqual(mockGetFolderShareLink.mock.calls[0])
+    expect(wrapper.emitted('sav-submitted')).toBeUndefined()
+    succeed({ data: { savId: 13, reference: 'SAV-TEST' } })
+    await flushPromises()
+    expect(wrapper.emitted('sav-submitted')).toEqual([[{ savId: 13, reference: 'SAV-TEST' }]])
+  })
+
+  it('isole le dossier partagé si une photo téléversée est retirée après échec', async () => {
+    wrapper = createWrapper()
+    const photo = createMockImageFile()
+    prepareFillledForm(wrapper.vm, 0, photo)
+    const form = wrapper.vm.getSavForm(0)
+    form.images.push({ file: createMockImageFile('retiree.jpg') })
+    mockUploadToBackend.mockResolvedValue({
+      webUrl: 'https://test.invalid/photo',
+      itemId: MOCK_GRAPH_ID_1,
+    })
+    mockSubmitSavWebhook.mockRejectedValueOnce(new Error('Interruption'))
+    await wrapper.vm.submitAllForms()
+    form.images.pop()
+    await wrapper.vm.submitAllForms()
+    expect(mockGetFolderShareLink.mock.calls[1]).not.toEqual(mockGetFolderShareLink.mock.calls[0])
+    expect(mockUploadToBackend).toHaveBeenCalledTimes(3)
+    expect(
+      mockSubmitSavWebhook.mock.calls[1][0].files
+    ).toMatchObject([{ originalFilename: photo.name }])
+  })
+
+  it.each([true, false])(
+    'préserve les identifiants après correction, retrait=%s',
+    async (removeOther) => {
+      const apple = { ...mockItems[0], product_id: 512 }
+      const lemon = {
+        id: 'L9',
+        product_id: 805,
+        label: 'Citrons',
+        quantity: 4,
+        unit: 'piece',
+        amount: 8,
+      }
+      wrapper = createWrapper({ items: [apple, lemon] }, document.body)
+      mockUploadToBackend.mockResolvedValue({
+        webUrl: 'https://test.invalid/photo',
+        itemId: MOCK_GRAPH_ID_1,
+      })
+      await wrapper.get('#signal-0').trigger('click')
+      await wrapper.get('#quantity-0').setValue('1')
+      expect((wrapper.get('#unit-0').element as HTMLSelectElement).value).toBe('kg')
+      await wrapper.get('#reason-0').setValue('abime')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.get('#error-images-0').text()).toContain('photo')
+      expect(wrapper.find('section li').exists()).toBe(false)
+      const input = wrapper.get('#images-0')
+      expect(document.activeElement).toBe(input.element)
+      const file = createMockImageFile()
+      Object.defineProperty(input.element, 'files', { value: [file] })
+      await input.trigger('change')
+      await vi.waitFor(() => expect(wrapper.find('img[alt="Aperçu"]').exists()).toBe(true))
+      await wrapper.get('form').trigger('submit')
+      expect(document.activeElement).toBe(wrapper.get('#edit-0').element)
+      expect(wrapper.get('section').text()).toContain(file.name)
+      await wrapper.get('#signal-1').trigger('click')
+      expect(
+        wrapper.get('[data-test="sav-submit-bar"] button').attributes('disabled')
+      ).toBeDefined()
+      await wrapper.get('#quantity-1').setValue('2')
+      await wrapper.get('#unit-1').setValue('piece')
+      await wrapper.get('#reason-1').setValue('manquant')
+      await wrapper.get('form').trigger('submit')
+      await wrapper.setProps({ items: [{ ...lemon }, { ...apple }] })
+      const summary = () => wrapper.get('section').findAll('li')
+      expect(summary().map((row) => row.get('h3').text())).toEqual(['Citrons', 'Pommes Bio'])
+      await wrapper.get('section li:nth-child(2) button').trigger('click')
+      await wrapper.get('#quantity-1').setValue('3')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.get('section li:nth-child(2)').text()).toContain('3 kg')
+      if (removeOther) await wrapper.get('section li:first-child button:last-child').trigger('click')
+      expect(summary().length).toBe(removeOther ? 1 : 2)
+      expect(mockSubmitSavWebhook).not.toHaveBeenCalled()
+      const pending = wrapper.vm.submitAllForms()
+      await wrapper.vm.$nextTick()
+      expect(wrapper.get('section ul').attributes('inert')).toBeDefined()
+      wrapper.vm.removeLine(1)
+      await vi.advanceTimersByTimeAsync(2000)
+      await pending
+      const items = mockSubmitSavWebhook.mock.calls[0][0].items
+      expect(items).toMatchObject([
+        ...(removeOther ? [] : [{
+          invoiceLineId: 'L9', productCode: '805', qtyRequested: 2, cause: 'manquant', unitPriceTtcCents: 200,
+        }]),
+        { invoiceLineId: '1', productCode: '512', qtyRequested: 3, cause: 'abime', unitPriceTtcCents: 2400 },
+      ])
+    }
+  )
 
   // =========================================================================
   // AC#1 — Test 1 : Mount happy path
@@ -422,11 +572,6 @@ describe('WebhookItemsList.vue — H-05 Upload OneDrive flow (AC#1 / AC#2 / AC#3
 
       // Après 1er submit : img0.uploadError === true (erreur posée)
       expect(form.images[0].uploadError).toBe(true)
-
-      // Reset le globalLoading pour permettre un 2e submit
-      // (après closeUploadModal ou equivalent)
-      wrapper.vm.closeUploadModal()
-      await wrapper.vm.$nextTick()
 
       // img0 n'a pas encore d'itemId/uploadedUrl → sera re-tenté au 2e submit
       // Réinitialiser uploadedUrl/itemId sur img0 pour forcer re-upload

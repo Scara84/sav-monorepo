@@ -15,11 +15,11 @@
  *
  * PATTERN-DEFAULT-TO-HISTORY-IF-PRESENT posé en 8.5 (AC #5).
  */
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { z } from 'zod'
 import { useRoute } from 'vue-router'
 import { useSupplierClaimUpload } from '../composables/useSupplierClaimUpload'
-import { useSupplierClaimArbitration, formatImporte } from '../composables/useSupplierClaimArbitration'
+import { useSupplierClaimArbitration, formatImporte, type ArbitrageClaimLine } from '../composables/useSupplierClaimArbitration'
 import ClientDemandTable from '../components/ClientDemandTable.vue'
 
 const route = useRoute()
@@ -47,7 +47,14 @@ const viewState = ref<ViewState>('loading')
 
 // Modal de confirmation régénération (DN-4 LOCKED = A)
 const showRegenerateModal = ref(false)
+const cancelBtnRef = ref<HTMLButtonElement>()
+const confirmBtnRef = ref<HTMLButtonElement>()
+const regenerateBtn = ref<HTMLButtonElement>()
+const uploadTitle = ref<HTMLElement>()
+const downloadError = ref('')
+let downloadContext = 0
 
+const dossierReference = ref<string>()
 const expectedOrder = ref<string | null>()
 let historyRequest = 0
 
@@ -85,10 +92,13 @@ function openClaim() {
   const navigation = window.history.state
   const fromDetail = navigation?.supplierSavId === savId.value
   const requested = fromDetail && navigation.prepareSupplier === true
+  dossierReference.value = fromDetail ? navigation.supplierSavReference : undefined
   expectedOrder.value = fromDetail ? navigation.expectedOrder : undefined
   if (requested) {
     window.history.replaceState({ ...navigation, prepareSupplier: false }, '')
   }
+  downloadContext++
+  downloadError.value = ''
   claimHistory.value = []
   historyExpanded.value = false
   showRegenerateModal.value = false
@@ -109,22 +119,27 @@ const olderClaims = computed(() => claimHistory.value.slice(1))
 // Re-télécharger (PATTERN-DIRECT-BLOB-DOWNLOAD hérité 8.4)
 // ---------------------------------------------------------------------------
 
-async function redownloadClaim(claimId: number, filename: string): Promise<void> {
+async function redownloadClaim(claim: SupplierClaimHistoryItem): Promise<void> {
+  const attempt = downloadContext
+  downloadError.value = ''
   try {
     const res = await fetch(
-      `/api/sav?op=download-supplier-claim&id=${savId.value}&claimId=${claimId}`,
+      `/api/sav?op=download-supplier-claim&id=${savId.value}&claimId=${claim.id}`,
       { credentials: 'include' }
     )
-    if (!res.ok) return
+    if (!res.ok) throw new Error()
     const blob = await res.blob()
+    if (attempt !== downloadContext) return
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = filename
+    a.download = claim.filename
     a.click()
     URL.revokeObjectURL(url)
-  } catch (_err) {
-    // Silent — user can retry
+  } catch {
+    if (attempt === downloadContext) {
+      downloadError.value = `Le téléchargement de la version v${claim.version} a échoué. Vous pouvez réessayer.`
+    }
   }
 }
 
@@ -134,26 +149,36 @@ async function redownloadClaim(claimId: number, filename: string): Promise<void>
 
 function onRegenerateClick(): void {
   showRegenerateModal.value = true
+  void nextTick(() => cancelBtnRef.value?.focus())
 }
 
 function onModalCancel(): void {
   showRegenerateModal.value = false
+  void nextTick(() => regenerateBtn.value?.focus())
   // ZÉRO side-effect : pas de reset, pas de transition, pas de POST (AC #7)
 }
 
 function onModalConfirm(): void {
   if (!showRegenerateModal.value) return
   historyError.value = null
+  downloadError.value = ''
+  downloadContext++
   showRegenerateModal.value = false
   // Transition vers awaiting-upload + reset composable (AC #5, AC #7)
   resetArbitrageState()
   viewState.value = 'awaiting-upload'
   void prepare()
+  void nextTick(() => uploadTitle.value?.focus())
 }
 
 // Esc = Annuler (DN-4 LOCKED = A)
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && showRegenerateModal.value) {
+  if (!showRegenerateModal.value) return
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    const target = document.activeElement === cancelBtnRef.value ? confirmBtnRef : cancelBtnRef
+    target.value?.focus()
+  } else if (event.key === 'Escape') {
     onModalCancel()
   }
 }
@@ -163,6 +188,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  downloadContext++
   historyRequest++
   window.removeEventListener('keydown', onKeydown)
 })
@@ -278,6 +304,15 @@ function isExcluded(lineId: string | number): boolean {
   return exclusions.value.get(lineId) === true
 }
 
+function blockingLineReason(line: ArbitrageClaimLine): string {
+  if (line.conversionFlag === 'Unité non reconnue') return line.conversionFlag
+  if (line.conversionFlag === 'ATTENTION A CONVERTIR' && line.unidad === 'Kilos' && line.qteFact) {
+    return 'Conversion en kilos impossible'
+  }
+  if (!line.qteFact) return 'Quantité facturée manquante'
+  return 'Prix manquant'
+}
+
 function getLineImporte(lineId: string | number): number | null {
   // Blocking lines have no importe
   const line = claimLines.value.find((l) => l.savLineId === lineId)
@@ -375,6 +410,11 @@ const oneDriveStatusText = computed(() => {
     </nav>
 
     <h1>Demande de remboursement fournisseur</h1>
+    <dl class="order-context" aria-label="Commande associée">
+      <div><dt>Dossier</dt><dd>{{ dossierReference || `SAV nº ${savId}` }}</dd></div>
+      <div><dt>Fournisseur</dt><dd>SOL Y FRUTA</dd></div>
+      <div><dt>Commande attendue</dt><dd>{{ expectedOrder || 'Référence indisponible' }}</dd></div>
+    </dl>
     <p v-if="viewState === 'loading'" role="status">Lecture de l’historique en cours…</p>
 
     <!-- =====================================================================
@@ -390,6 +430,9 @@ const oneDriveStatusText = computed(() => {
 
       <!-- Carte dernière version -->
       <div v-if="latestClaim" class="latest-claim-card card">
+        <p v-if="generateResult && generateResult.filename === latestClaim.filename" role="status">
+          Document généré et prêt à télécharger.
+        </p>
         <h3>Dernière version (v{{ latestClaim.version }})</h3>
         <div class="claim-metadata-grid">
           <div class="claim-meta-item">
@@ -418,13 +461,15 @@ const oneDriveStatusText = computed(() => {
           <button
             class="btn-primary"
             data-testid="redownload-btn"
-            @click="redownloadClaim(latestClaim!.id, latestClaim!.filename)"
+            :aria-label="`Re-télécharger la version v${latestClaim.version}`"
+            :disabled="!latestClaim.hasDocument"
+            @click="redownloadClaim(latestClaim!)"
           >
             Re-télécharger
           </button>
           <button
             class="btn-secondary"
-            data-testid="regenerate-btn"
+            ref="regenerateBtn" data-testid="regenerate-btn"
             @click="onRegenerateClick()"
           >
             Régénérer (nouvel import)
@@ -432,7 +477,7 @@ const oneDriveStatusText = computed(() => {
         </div>
 
         <div
-          v-if="oneDriveStatusText"
+          v-if="oneDriveStatusText && generateResult?.filename === latestClaim.filename"
           class="onedrive-status"
           :class="oneDriveStatusClass"
           data-testid="onedrive-fill-status"
@@ -450,11 +495,14 @@ const oneDriveStatusText = computed(() => {
         </div>
       </div>
 
+      <p v-if="downloadError" role="alert" class="generate-error-toast">{{ downloadError }}</p>
+
       <!-- Section historique repliable -->
       <div v-if="olderClaims.length > 0" class="history-section">
         <button
           class="history-toggle"
           data-testid="history-toggle"
+          :aria-expanded="historyExpanded"
           @click="historyExpanded = !historyExpanded"
         >
           {{ historyExpanded ? '▲' : '▼' }} Historique ({{ olderClaims.length }} version{{ olderClaims.length > 1 ? 's' : '' }} antérieure{{ olderClaims.length > 1 ? 's' : '' }})
@@ -478,7 +526,9 @@ const oneDriveStatusText = computed(() => {
               <button
                 class="btn-secondary btn-sm"
                 data-testid="redownload-btn"
-                @click="redownloadClaim(claim.id, claim.filename)"
+                :aria-label="`Re-télécharger la version v${claim.version}`"
+                :disabled="!claim.hasDocument"
+                @click="redownloadClaim(claim)"
               >
                 Re-télécharger cette version
               </button>
@@ -499,12 +549,13 @@ const oneDriveStatusText = computed(() => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
+      aria-describedby="modal-description"
     >
       <div class="modal-dialog">
         <h2 id="modal-title" class="modal-title">Confirmer la régénération ?</h2>
-        <p class="modal-body">
+        <p id="modal-description" class="modal-body">
           L'historique précédent est conservé.
-          La version v{{ latestClaim?.version }} actuelle restera consultable dans l'historique.
+          <span v-if="latestClaim">La version v{{ latestClaim.version }} actuelle restera consultable dans l'historique.</span>
         </p>
         <div class="modal-actions">
           <!-- [Annuler] focus par défaut (DN-4 LOCKED = A) -->
@@ -519,7 +570,7 @@ const oneDriveStatusText = computed(() => {
           </button>
           <button
             class="btn-danger"
-            data-testid="regenerate-confirm-btn"
+            ref="confirmBtnRef" data-testid="regenerate-confirm-btn"
             @click="onModalConfirm()"
           >
             Confirmer
@@ -536,6 +587,7 @@ const oneDriveStatusText = computed(() => {
       class="upload-section card"
       data-testid="awaiting-upload-state"
     >
+      <h2 ref="uploadTitle" tabindex="-1">Choisir le classeur</h2>
       <p v-if="historyError" role="alert">{{ historyError }}</p>
       <button v-if="historyError && viewState === 'awaiting-upload'" class="btn-secondary" @click="retryHistory">
         Relire l’historique
@@ -544,14 +596,9 @@ const oneDriveStatusText = computed(() => {
         :disabled="state === 'preparing' || state === 'uploading'" @click="prepare">
         {{ state === 'error' ? 'Réessayer la préparation' : 'Préparer depuis kDrive' }}
       </button>
-      <h2>Importer le fichier SOL Y FRUTA</h2>
-      <p class="hint">
-        Déposez le fichier <code>data.xlsx</code> de la commande SOL Y FRUTA. Le système lira les
-        onglets <strong>FACTURE_GROUPE</strong> et <strong>BDD</strong>.
-      </p>
-
+      <label for="supplier-workbook" class="manual-label">Importer manuellement le classeur (.xlsx)</label>
       <input
-        aria-label="Importer manuellement un classeur fournisseur"
+        id="supplier-workbook"
         type="file"
         accept=".xlsx"
         data-testid="file-input"
@@ -609,6 +656,8 @@ const oneDriveStatusText = computed(() => {
       <ul v-if="parseResult.metadata.warnings.length > 0" class="metadata-warnings">
         <li v-for="w in parseResult.metadata.warnings" :key="w">{{ w }}</li>
       </ul>
+
+      <p class="detected-sheets"><strong>Onglets détectés</strong> · {{ parseResult.fileMeta.sheetsDetected.join(', ') }}</p>
 
       <!-- Compteurs lignes -->
       <div class="counts-row">
@@ -688,23 +737,24 @@ const oneDriveStatusText = computed(() => {
       class="arbitrage-section card"
       data-testid="arbitrage-grid"
     >
-      <h2>Arbitrage de la réclamation</h2>
+      <h2>Arbitrer les lignes</h2>
 
       <!-- Table des lignes appariées -->
       <div class="table-container">
         <table class="arbitrage-table">
+          <caption>Lignes rapprochées</caption>
           <thead>
             <tr>
-              <th>CODIGO</th>
-              <th>PRODUCTO</th>
-              <th>ORIGEN</th>
-              <th>PESO / Qty</th>
-              <th>ENVASE</th>
-              <th>CAUSA</th>
-              <th>PRECIO</th>
-              <th>COMENTARIOS</th>
-              <th>IMPORTE</th>
-              <th>Action</th>
+              <th scope="col">Code</th>
+              <th scope="col">Produit</th>
+              <th scope="col">Origine</th>
+              <th scope="col">Quantité</th>
+              <th scope="col">Unité</th>
+              <th scope="col">Cause</th>
+              <th scope="col">Prix</th>
+              <th scope="col">Commentaire</th>
+              <th scope="col">Montant</th>
+              <th scope="col">Action</th>
             </tr>
           </thead>
           <tbody>
@@ -718,21 +768,23 @@ const oneDriveStatusText = computed(() => {
               }"
             >
               <!-- CODIGO (read-only) -->
-              <td :data-testid="`arbitrage-row-${line.savLineId}`">
+              <td data-label="Code" :data-testid="`arbitrage-row-${line.savLineId}`">
                 {{ line.codigoEs ?? '—' }}
+                <div class="product-name-snapshot">{{ line.codeFr }}</div>
                 <!-- productNameSnapshot as secondary info (AC #2) -->
                 <div v-if="line.productNameSnapshot" class="product-name-snapshot">
                   {{ line.productNameSnapshot }}
                 </div>
               </td>
               <!-- PRODUCTO (read-only) -->
-              <td>{{ line.productoEs ?? '—' }}</td>
+              <td data-label="Produit">{{ line.productoEs ?? '—' }}</td>
               <!-- ORIGEN (read-only) -->
-              <td>{{ line.origen ?? '—' }}</td>
+              <td data-label="Origine">{{ line.origen ?? '—' }}</td>
               <!-- PESO / Qty (editable AC #3) -->
-              <td>
+              <td data-label="Quantité">
                 <input
                   type="number"
+                  :aria-label="`Quantité · ${line.productoEs ?? line.codeFr}`"
                   :data-testid="`qty-input-${line.savLineId}`"
                   min="0"
                   :max="(line.effectiveCap ?? line.qteFact) !== null ? String(line.effectiveCap ?? line.qteFact) : undefined"
@@ -753,7 +805,7 @@ const oneDriveStatusText = computed(() => {
                 </div>
               </td>
               <!-- ENVASE / unidad (read-only, with conversion badge if needed) -->
-              <td>
+              <td data-label="Unité">
                 {{ line.unidad }}
                 <span
                   v-if="line.conversionFlag !== 'ok'"
@@ -763,16 +815,17 @@ const oneDriveStatusText = computed(() => {
                 </span>
               </td>
               <!-- CAUSA (read-only V1) -->
-              <td>{{ line.causaEs ?? '—' }}</td>
+              <td data-label="Cause">{{ line.causaEs ?? '—' }}</td>
               <!-- PRECIO (read-only V1) -->
-              <td>
+              <td data-label="Prix">
                 <span v-if="line.precio !== null">€ {{ formatImporte(line.precio) }}</span>
                 <span v-else>—</span>
               </td>
               <!-- COMENTARIOS (editable AC #5) -->
-              <td>
+              <td data-label="Commentaire">
                 <input
                   type="text"
+                  :aria-label="`Commentaire · ${line.productoEs ?? line.codeFr}`"
                   :data-testid="`comment-input-${line.savLineId}`"
                   :value="getComment(line.savLineId)"
                   maxlength="500"
@@ -781,15 +834,20 @@ const oneDriveStatusText = computed(() => {
                 />
               </td>
               <!-- IMPORTE (read-only, recalculated live AC #4) -->
-              <td :data-testid="`importe-${line.savLineId}`">
+              <td data-label="Montant" :data-testid="`importe-${line.savLineId}`">
                 <span v-if="getLineImporte(line.savLineId) !== null">
-                  {{ formatImporte(getLineImporte(line.savLineId) as number) }}
+                  {{ formatImporte(getLineImporte(line.savLineId) as number) }} €
                 </span>
                 <span v-else>—</span>
               </td>
               <!-- Action Exclure / Réinclure (AC #7) -->
-              <td>
+              <td data-label="Action">
+                <span v-if="isExcluded(line.savLineId)" class="line-state">Exclue</span>
+                <span v-else-if="line.blockingForGeneration" class="line-state">
+                  {{ blockingLineReason(line) }}
+                </span>
                 <button
+                  :aria-label="`${isExcluded(line.savLineId) ? 'Réinclure' : 'Exclure'} · ${line.productoEs ?? line.codeFr}`"
                   :data-testid="`exclude-btn-${line.savLineId}`"
                   class="exclude-btn"
                   @click="toggleLineExclusion(line.savLineId)"
@@ -799,21 +857,12 @@ const oneDriveStatusText = computed(() => {
               </td>
             </tr>
           </tbody>
-          <!-- Pied de table : total IMPORTE (AC #4) -->
-          <tfoot>
-            <tr>
-              <td colspan="8" class="total-label">TOTAL IMPORTE</td>
-              <td
-                class="total-value"
-                data-testid="arbitrage-total"
-              >
-                {{ formatImporte(totalImporte) }}
-              </td>
-              <td></td>
-            </tr>
-          </tfoot>
         </table>
       </div>
+      <p class="supplier-total" aria-live="polite">
+        Total fournisseur
+        <strong data-testid="arbitrage-total">{{ formatImporte(totalImporte) }} €</strong>
+      </p>
 
       <!-- 8.7 (AC #1/#6) — Table « Demande client » (contrôle visuel read-only)
            Rendue APRÈS la table arbitrage, AVANT la section unmatched.
@@ -845,6 +894,7 @@ const oneDriveStatusText = computed(() => {
             <span class="name">{{ uLine.productNameSnapshot ?? '—' }}</span>
             <span v-if="uLine.tokenExtracted" class="token">(token: {{ uLine.tokenExtracted }})</span>
             <button
+              :aria-label="`${isExcluded(uLine.savLineId) ? 'Réinclure' : 'Exclure'} · ${uLine.productNameSnapshot ?? uLine.productCodeSnapshot ?? uLine.savLineId}`"
               :data-testid="`exclude-unmatched-btn-${uLine.savLineId}`"
               class="exclude-btn"
               @click="toggleLineExclusion(uLine.savLineId)"
@@ -879,6 +929,7 @@ const oneDriveStatusText = computed(() => {
         <div
           v-if="!canGenerateComputed"
           role="status"
+          id="generation-blocked-reason"
           class="generation-blocked-msg"
           data-testid="generation-blocked-msg"
         >
@@ -918,6 +969,7 @@ const oneDriveStatusText = computed(() => {
           v-if="generateState !== 'generated'"
           class="generate-btn"
           data-testid="generate-btn"
+          :aria-describedby="!canGenerateComputed ? 'generation-blocked-reason' : undefined"
           :disabled="!canGenerateComputed || generateState === 'generating'"
           :aria-disabled="(!canGenerateComputed || generateState === 'generating') ? 'true' : 'false'"
           @click="onGenerate()"
@@ -971,7 +1023,7 @@ const oneDriveStatusText = computed(() => {
       <!-- Bouton Régénérer — retour arbitrating (8.4 AC #13e — fallback si historique non chargé) -->
       <button
         class="btn-secondary"
-        data-testid="regenerate-btn"
+        ref="regenerateBtn" data-testid="regenerate-btn"
         style="margin-top: 1rem;"
         @click="onRegenerateFromGenerated()"
       >
@@ -1204,6 +1256,8 @@ const oneDriveStatusText = computed(() => {
 .arbitrage-table input[type="number"],
 .arbitrage-table input[type="text"] {
   width: 100%;
+  box-sizing: border-box;
+  min-width: 4rem;
   padding: 0.25rem 0.375rem;
   border: 1px solid #d1d5db;
   border-radius: 3px;
@@ -1217,7 +1271,7 @@ const oneDriveStatusText = computed(() => {
 }
 
 .row-excluded {
-  opacity: 0.5;
+  background: #faf7f2;
 }
 
 .row-blocking {
@@ -1226,7 +1280,7 @@ const oneDriveStatusText = computed(() => {
 
 .product-name-snapshot {
   font-size: 0.7rem;
-  color: #9ca3af;
+  color: #58606b;
   font-style: italic;
 }
 
@@ -1247,16 +1301,21 @@ const oneDriveStatusText = computed(() => {
   margin-top: 0.15rem;
 }
 
-.total-label {
-  text-align: right;
-  font-weight: 600;
-  padding-right: 1rem;
-}
-
-.total-value {
+.arbitrage-table caption {
+  text-align: left;
   font-weight: 700;
-  font-size: 1rem;
+  font-size: 1.1rem;
+  margin-bottom: .75rem;
 }
+.arbitrage-section h2, .arbitrage-section h3 { color: #392711; }
+.line-state { display: block; font-weight: 600; margin-bottom: .25rem; }
+.supplier-total {
+  padding: 1rem;
+  background: #faf7f2;
+  border-left: 4px solid var(--main-orange, #e88a23);
+  font-weight: 600;
+}
+.supplier-total strong { display: block; margin-top: .25rem; font-size: 1.5rem; }
 
 /* Sections unmatched / unused */
 .unmatched-section {
@@ -1298,7 +1357,7 @@ const oneDriveStatusText = computed(() => {
 }
 
 .line-excluded {
-  opacity: 0.5;
+  background: #faf7f2;
   text-decoration: line-through;
 }
 
@@ -1347,8 +1406,8 @@ const oneDriveStatusText = computed(() => {
 }
 
 .generate-btn {
-  background: #2563eb;
-  color: white;
+  background: var(--main-orange, #e88a23);
+  color: #30200e;
   border: none;
   border-radius: 6px;
   padding: 0.625rem 1.25rem;
@@ -1363,7 +1422,7 @@ const oneDriveStatusText = computed(() => {
 }
 
 .generate-btn:not(:disabled):hover {
-  background: #1d4ed8;
+  background: #ed983a;
 }
 
 /* Story 8.5 — existing-claim state */
@@ -1474,7 +1533,7 @@ const oneDriveStatusText = computed(() => {
 
 .history-item-lines {
   font-size: 0.8125rem;
-  color: #9ca3af;
+  color: #58606b;
 }
 
 .history-item-actions {
@@ -1549,6 +1608,9 @@ const oneDriveStatusText = computed(() => {
   padding: 2rem;
   max-width: 480px;
   width: 90%;
+  box-sizing: border-box;
+  max-height: 90vh;
+  overflow: auto;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
 }
 
@@ -1595,5 +1657,40 @@ const oneDriveStatusText = computed(() => {
 .generating-indicator {
   color: #6b7280;
   font-style: italic;
+}
+
+.order-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem 2.5rem;
+  padding: 1rem;
+  background: #fff7ec;
+  border-left: 4px solid var(--main-orange, #e88a23);
+}
+.order-context dt { color: #634a31; font-size: .875rem; }
+.order-context dd { margin: .25rem 0 0; font-weight: 700; overflow-wrap: anywhere; }
+.manual-label { display: block; margin: 1rem 0 .5rem; font-weight: 600; }
+.upload-section input { max-width: 100%; }
+.upload-section .btn-primary { background: var(--main-orange, #e88a23); color: #30200e; }
+.upload-section .btn-primary:hover { background: #ed983a; }
+.upload-section .btn-primary:disabled { opacity: .65; cursor: wait; }
+.supplier-claim-view :focus-visible { outline: 3px solid #80400b; outline-offset: 3px; }
+.supplier-claim-view h1, .upload-section h2, .preview-section h2 { color: #392711; }
+.breadcrumb a { color: #79400e; }
+.file-info { color: #58606b; }
+@media (max-width: 600px) {
+  .supplier-claim-view { padding: .75rem; overflow-wrap: anywhere; }
+  .upload-section, .preview-section, .arbitrage-section { padding: 1rem; }
+  .arbitrage-table, .arbitrage-table tbody { display: block; }
+  .arbitrage-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .arbitrage-table tbody tr { display: block; border: 1px solid #ded8cf; border-radius: .5rem; margin-bottom: .75rem; }
+  .arbitrage-table td { display: flow-root; min-height: 1.4rem; border: 0; border-bottom: 1px solid #eee9e2; padding: .45rem .6rem; }
+  .arbitrage-table td:last-child { border-bottom: 0; }
+  .arbitrage-table td::before { content: attr(data-label); float: left; width: 38%; font-weight: 600; }
+  .arbitrage-table td input { width: 60%; }
+  .arbitrage-table .product-name-snapshot { margin-left: 38%; }
+  .unmatched-line { flex-wrap: wrap; }
+  .exclude-btn { min-height: 2.25rem; }
+  .counts-row { flex-wrap: wrap; gap: 1rem; }
 }
 </style>

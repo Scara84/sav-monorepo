@@ -30,6 +30,31 @@ describe('useSavForms', () => {
     })
   })
 
+  describe('unité proposée depuis la facture', () => {
+    it.each([
+      ['kg', 'kg'], ['pièce', 'piece'], ['gramme', 'g'], ['palette', ''], ['litre', ''], [null, ''],
+    ])('propose %s uniquement si le formulaire accepte cette unité', (unit, expected) => {
+      const forms = useSavForms(() => [{ id: 1, unit }])
+      forms.toggleSavForm(0)
+      expect(forms.getSavForm(0).unit).toBe(expected)
+      expect(forms.hasDirtyForms.value).toBe(false)
+    })
+
+    it('garde une unité effacée ou corrigée lors de la relecture', async () => {
+      const forms = useSavForms(() => [{ id: 1, unit: 'kg' }])
+      forms.toggleSavForm(0)
+      const form = forms.getSavForm(0)
+      Object.assign(form, { quantity: 1, reason: 'manquant', unit: '' })
+      expect(forms.validateForm(form)).toBe(false)
+      expect(forms.getSavForm(0).unit).toBe('')
+      form.unit = 'g'
+      await forms.validateItemForm(0, () => {})
+      expect(forms.getFilledForms()[0].form.unit).toBe('g')
+      forms.editItemForm(0, () => {})
+      expect(form.unit).toBe('g')
+    })
+  })
+
   describe('validateForm', () => {
     it('should validate a complete form', () => {
       const form = forms.getSavForm(0)
@@ -63,6 +88,16 @@ describe('useSavForms', () => {
       expect(form.errors.quantity).toBe('La quantité doit être supérieure à 0')
     })
 
+    it.each([
+      [10000, false],
+      [0.001, false],
+      [9999.99, true],
+      [0.01, true],
+    ])('checks quantity %s', (quantity, valid) => {
+      const form = Object.assign(forms.getSavForm(0), { quantity, unit: 'kg', reason: 'manquant' })
+      expect(forms.validateForm(form)).toBe(valid)
+    })
+
     it('should fail validation when unit is missing', () => {
       const form = forms.getSavForm(0)
       form.quantity = 10
@@ -92,7 +127,7 @@ describe('useSavForms', () => {
 
       const isValid = forms.validateForm(form)
       expect(isValid).toBe(false)
-      expect(form.errors.images).toBe('Veuillez ajouter au moins une photo du produit abimé')
+      expect(form.errors.images).toBe('Veuillez ajouter au moins une photo du produit abîmé')
     })
 
     it('should pass validation when reason is "abime" and images are provided', () => {

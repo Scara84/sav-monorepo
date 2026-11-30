@@ -1,10 +1,11 @@
 <template>
-  <div>
-    <HeroSection class="sticky-header" />
-    <div
-      class="sav-form-wrapper min-h-screen flex items-center justify-center bg-[color:var(--bg-white)]"
-    >
-      <div class="sav-form bg-white p-8 rounded-lg shadow-md w-full max-w-md">
+  <main class="customer-sav lookup-page">
+    <div class="lookup-layout">
+      <aside class="lookup-photo">
+        <img src="../assets/agrumes.webp" alt="" width="1400" height="2100" fetchpriority="high" />
+        <p>Service<br /><em>après-vente.</em></p>
+      </aside>
+      <div class="lookup-card">
         <section v-if="showAccessForm" class="mb-8" data-test="member-access-form">
           <h2 class="text-2xl font-extrabold mb-3 text-center text-[color:var(--main-orange)]">
             Accéder à mon suivi SAV
@@ -24,7 +25,7 @@
               autocomplete="email"
               class="w-full px-4 py-3 border-2 border-[color:var(--main-orange)] rounded-3xl"
             />
-            <button type="submit" class="btn-main w-full" :disabled="accessLinkSubmitting">
+            <button type="submit" class="sav-field font-semibold" :disabled="accessLinkSubmitting">
               {{ accessLinkSubmitting ? 'Envoi en cours…' : 'Recevoir mon lien de connexion' }}
             </button>
           </form>
@@ -32,9 +33,8 @@
             {{ accessLinkMessage }}
           </p>
         </section>
-        <h2 class="text-2xl font-extrabold mb-6 text-center text-[color:var(--main-orange)]">
-          Demande de Service Après-Vente
-        </h2>
+        <p class="claim-step">Étape 1 sur 3 · La facture</p>
+        <h1>Déclarer un problème sur un article</h1>
         <!-- H-10 W95 — Toast inline non-bloquant (remplace les alert() de Story 5.7). -->
         <!-- role="alert" + aria-live="assertive" : annonce immédiate pour screen readers. -->
         <div v-if="toast" role="alert" aria-live="assertive" :class="`toast toast-${toast.kind}`">
@@ -49,20 +49,19 @@
               for="invoiceNumber"
               class="block font-bold text-[color:var(--text-dark)] text-[1.08em] mb-1"
             >
-              Numéro de facture (format <strong>F-AAAA-NNNNN</strong>) :
+              Numéro de facture
             </label>
-            <p class="text-sm text-gray-500 italic mb-2 ml-0.5">
-              Vous trouverez le numéro de facture en haut à droite de votre PDF Pennylane (ex.
-              <strong>F-2025-37039</strong>).
+            <p id="invoice-hint" class="lookup-hint">
+              En haut à droite de votre facture, par exemple F-2026-00001.
             </p>
             <input
               type="text"
               id="invoiceNumber"
+              aria-describedby="invoice-hint"
               v-model="invoiceNumber"
               required
               maxlength="32"
-              placeholder="Ex : F-2025-37039"
-              class="w-full px-4 py-3 border-2 border-[color:var(--main-orange)] rounded-3xl text-[color:var(--text-dark)] outline-none transition focus:border-[#c6711d] focus:ring-2 focus:ring-[#c6711d] focus:ring-offset-0"
+              class="sav-field"
             />
           </div>
 
@@ -71,31 +70,34 @@
               for="email"
               class="block font-bold text-[color:var(--text-dark)] text-[1.08em] mb-1"
             >
-              Adresse e-mail :
+              Adresse e-mail de facturation
             </label>
-            <p class="text-sm text-gray-500 italic mb-2 ml-0.5">
+            <p id="email-hint" class="lookup-hint">
               Il s'agit de l'adresse mail indiquée sur votre facture.
             </p>
             <input
               type="email"
               id="email"
+              aria-describedby="email-hint"
+              autocomplete="email"
               v-model="email"
               required
-              placeholder="Ex : monadresse@email.com"
-              class="w-full px-4 py-3 border-2 border-[color:var(--main-orange)] rounded-3xl text-[color:var(--text-dark)] outline-none transition focus:border-[#c6711d] focus:ring-2 focus:ring-[#c6711d] focus:ring-offset-0"
+              class="sav-field"
             />
           </div>
 
-          <button type="submit" class="btn-main w-full text-[1.1em]">
-            Faire une demande de SAV
+          <button type="submit" class="sav-primary">
+            Rechercher ma facture <span class="lookup-arrow" aria-hidden="true"></span>
           </button>
         </form>
       </div>
     </div>
-  </div>
+    <footer class="photo-credit">Photographie · <a href="https://images.unsplash.com/photo-1547514701-42782101795e" rel="noreferrer">Unsplash</a></footer>
+  </main>
 </template>
 
 <script>
+import '../customer-sav.css'
 import { useApiClient } from '../composables/useApiClient.js'
 import { safeMemberRedirect } from '@/shared/utils/member-redirect.js'
 
@@ -162,7 +164,7 @@ export default {
       const invoiceNumber = (this.invoiceNumber || '').trim().toUpperCase()
       // Story 5.7 — input direct = numéro Pennylane F-YYYY-NNNNN (UX cutover Make).
       if (!/^F-\d{4}-\d{1,8}$/.test(invoiceNumber)) {
-        this.showError('Le numéro de facture doit avoir le format F-AAAA-NNNNN.')
+        this.showError('Le numéro de facture doit avoir le format F-AAAA-NNNNN (année puis 1 à 8 chiffres).')
         return
       }
       try {
@@ -217,17 +219,40 @@ export default {
 }
 </script>
 
-<style>
-.sticky-header {
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  background: var(--bg-white, #fff);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
-}
-</style>
-
 <style scoped>
+.lookup-page { display: grid; align-content: center; }
+.lookup-card form { display: grid; gap: 1.1rem; }
+.lookup-arrow::after { content: "→"; }
+.photo-credit { width: min(100%, 72rem); margin: .55rem auto 0; color: #675444; font-size: .75rem; }
+.photo-credit a { text-decoration: underline; }
+.lookup-layout {
+  width: min(100%, 72rem); margin: auto; display: grid;
+  grid-template-columns: 1fr 1fr; overflow: hidden;
+  border: 1px solid #ecd6c0; border-radius: 1.5rem; background: #fffefa;
+}
+.lookup-photo { position: relative; min-height: 38rem; overflow: hidden; background: #ffe3bf; }
+.lookup-photo img { width: 100%; height: 100%; position: absolute; object-fit: cover; object-position: center 65%; }
+.lookup-photo p {
+  position: relative; margin: 0; padding: clamp(2rem, 4vw, 4rem);
+  font: 500 clamp(2.7rem, 5vw, 5rem)/.92 var(--claim-display);
+  letter-spacing: -.055em; color: var(--claim-ink);
+}
+.lookup-photo em { font-family: Georgia, serif; font-weight: 400; }
+.lookup-card { padding: clamp(2rem, 4.4vw, 4.6rem); align-self: center; }
+.lookup-card h1 { margin-bottom: 1.7rem; }
+.lookup-card .sav-primary { display: flex; justify-content: space-between; align-items: center; }
+.lookup-hint { color: #655449; margin: .2rem 0 .5rem; font-size: .94rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .lookup-photo img { animation: develop .9s ease-out both; }
+  @keyframes develop { from { filter: saturate(.45); transform: scale(1.025); } }
+}
+@media (max-width: 740px) {
+  .lookup-layout { grid-template-columns: 1fr; border-radius: 1rem; }
+  .lookup-photo { min-height: 8.5rem; }
+  .lookup-photo img { object-position: center 58%; }
+  .lookup-photo p { font-size: 2rem; padding: .65rem .9rem; margin: 1rem; width: fit-content; background: #fff4e6; border-radius: .35rem; }
+  .lookup-card { padding: 1.4rem; }
+}
 /* H-10 W95 — Toast inline non-bloquant. Pattern dupliqué (conforme AC #2.6 / DN-3). */
 .toast {
   display: flex;
@@ -242,7 +267,7 @@ export default {
 }
 .toast-error {
   background: #fde8e8;
-  color: #c62828;
+  color: #932323;
   border: 1px solid #f5c6c6;
 }
 .toast-success {
@@ -258,7 +283,8 @@ export default {
   line-height: 1;
   padding: 0 0.25rem;
   color: inherit;
-  opacity: 0.7;
+  min-width: 2rem;
+  min-height: 2rem;
   flex-shrink: 0;
 }
 .toast-dismiss:hover {

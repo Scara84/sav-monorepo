@@ -1,31 +1,21 @@
 <template>
-  <div class="min-h-screen flex items-center justify-center bg-[color:var(--bg-white)]">
-    <div class="bg-white p-8 rounded-lg shadow-md w-full max-w-4xl">
-      <h1 class="text-4xl text-center mb-6">Détail de la facture</h1>
-      <div class="mb-4 p-4 bg-gray-50 rounded-2xl">
-        <h2 class="text-xl font-extrabold mb-2">Informations Facture</h2>
-        <p class="text-[color:var(--text-dark)] mb-1">
-          <span class="font-semibold">Client:</span> {{ customerName }}
-        </p>
-        <p class="text-[color:var(--text-dark)] mb-1">
-          <span class="font-semibold">N° Facture:</span> {{ invoiceNumber }}
-        </p>
-        <p class="text-[color:var(--text-dark)] mb-1">
-          <span class="font-semibold">ID Client:</span> {{ customerId }}
-        </p>
-        <p class="text-[color:var(--text-dark)] mb-1">
-          <span class="font-semibold">Adresse e-mail:</span> {{ email }}
-        </p>
-        <p class="text-[color:var(--text-dark)] mb-1">
-          <span class="font-semibold">Statut:</span>
-          <span :class="paidStatus ? 'text-[#4E944F] font-bold' : 'text-[#e23a3a] font-bold'">
-            {{ paidStatus ? 'Payée' : 'Non Payée' }}
-          </span>
-        </p>
-        <p v-if="specialMention" class="text-[color:var(--text-dark)] mt-2">
-          <span class="font-semibold">Mention Spéciale:</span> {{ specialMention }}
-        </p>
-      </div>
+  <main class="customer-sav">
+    <div class="claim-sheet">
+      <header class="claim-masthead">
+        <p class="claim-step">Étape 2 sur 3 · Votre déclaration</p>
+        <h1>Choisir un article à déclarer</h1>
+        <p v-if="invoiceNumber" class="invoice-ref">Facture {{ invoiceNumber }}</p>
+      </header>
+      <details v-if="invoiceNumber" class="mb-5 border-b border-stone-200">
+        <summary class="cursor-pointer py-3 font-semibold">Détails de la facture</summary>
+        <dl class="grid gap-2 pb-4 sm:grid-cols-2">
+          <div><dt>Client</dt><dd>{{ customerName }}</dd></div>
+          <div><dt>Identifiant client</dt><dd>{{ customerId }}</dd></div>
+          <div><dt>Adresse e-mail</dt><dd class="break-words">{{ email }}</dd></div>
+          <div><dt>Statut</dt><dd>{{ paidStatus ? 'Payée' : 'Non payée' }}</dd></div>
+          <div v-if="specialMention"><dt>Mention spéciale</dt><dd>{{ specialMention }}</dd></div>
+        </dl>
+      </details>
 
       <!-- Display Parsing Error -->
       <div
@@ -36,7 +26,7 @@
         {{ parsingError }}
       </div>
 
-      <div class="mb-4">
+      <div v-if="!parsingError" class="mb-4">
         <WebhookItemsList
           ref="savItemsList"
           :items="invoiceItems"
@@ -44,14 +34,13 @@
           @sav-submitted="handleSavSubmission"
         />
       </div>
-      <router-link to="/" class="btn-main w-full block text-center text-[1.1em] mt-8"
-        >Retour</router-link
-      >
+      <router-link to="/" class="sav-field text-center mt-8">Retour à la recherche</router-link>
     </div>
-  </div>
+  </main>
 </template>
 
 <script>
+import '../customer-sav.css'
 import WebhookItemsList from '../components/WebhookItemsList.vue'
 
 export default {
@@ -75,9 +64,11 @@ export default {
     }
   },
   methods: {
-    handleSavSubmission() {
-      console.log('Demande SAV soumise avec succès.')
-      this.$router.push({ name: 'SavConfirmation' })
+    handleSavSubmission({ savId, reference }) {
+      this.$router.push({
+        name: 'SavConfirmation',
+        state: { savReceived: true, savId, savReference: reference || null },
+      })
     },
     confirmSavLeave() {
       return this.$refs.savItemsList?.confirmLeave?.() ?? true
@@ -96,11 +87,16 @@ export default {
       try {
         const invoiceData = JSON.parse(webhookResponseString)
 
+        if (typeof invoiceData?.invoice_number !== 'string' || !invoiceData.invoice_number.trim()) {
+          this.parsingError = 'La facture reçue ne contient pas de numéro. Relancez la recherche.'
+          return
+        }
+
         // Pass the full invoice object to the child component
         this.facture = invoiceData
 
         // Assign details for display in this component's template
-        this.invoiceNumber = invoiceData.invoice_number || 'N/A'
+        this.invoiceNumber = invoiceData.invoice_number
         // `external_reference` porte l'ID client métier Fruitstock.
         // `id` reste l'identifiant interne Pennylane et n'est qu'un fallback technique.
         this.customerId =
@@ -114,14 +110,16 @@ export default {
         this.email = this.$route.query.email || invoiceData.customer?.emails?.[0] || ''
 
         if (invoiceData && invoiceData.line_items) {
-          const filteredItems = invoiceData.line_items.filter(
-            (item) =>
-              !item.label.includes('Participation préparation commande') &&
-              !item.label.includes('Remise commande précédente') &&
-              !item.label.includes('Remise responsable') &&
-              !item.label.includes('Remise préparation commande')
-          )
-          this.invoiceItems = filteredItems
+          const excludedLabels = [
+            'Participation préparation commande',
+            'Remise commande précédente',
+            'Remise responsable',
+            'Remise préparation commande',
+          ]
+          this.invoiceItems = invoiceData.line_items.filter((item) => {
+            const label = item?.label || item?.product_name
+            return label && !excludedLabels.some((excluded) => label.includes(excluded))
+          })
         } else {
           console.error('line_items not found in the parsed response:', invoiceData)
           this.invoiceItems = []
@@ -149,7 +147,3 @@ export default {
   },
 }
 </script>
-
-<style>
-/**** Styles additionnels pour InvoiceDetails ****/
-</style>
