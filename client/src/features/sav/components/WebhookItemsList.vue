@@ -47,7 +47,7 @@
       <li v-for="(item, index) in items" :key="keyAt(index)" class="line-card">
         <!-- Nom du produit sur toute la largeur -->
         <h3 class="text-xl mb-4 text-slate-900">
-          {{ item.label || item.product_name }}
+          {{ productDesignation(item) }}
         </h3>
 
         <!-- Autres propriétés alignées sur une ligne -->
@@ -350,7 +350,7 @@
       <h2 id="summary-title" class="section-title">Relire ma demande</h2>
       <ul v-if="hasFilledForms" class="space-y-3" :inert="globalLoading">
         <li v-for="{ item, form, index } in getFilledForms()" :key="keyAt(index)" class="line-card">
-          <h3 class="text-lg text-gray-900">{{ item.label || item.product_name }}</h3>
+          <h3 class="text-lg text-gray-900">{{ productDesignation(item) }}</h3>
           <p>
             {{ reasons[form.reason] }} · {{ form.quantity }}
             {{ form.unit === 'piece' ? (form.quantity > 1 ? 'pièces' : 'pièce') : form.unit }}
@@ -450,6 +450,13 @@ import { buildSavHtmlTable } from '../lib/buildSavHtmlTable.js'
 import { lineUnitTtcCents, lineTotalTtc } from '../../../../shared/invoice-line-prices'
 import { buildCaptureItemPrices } from '../lib/buildCaptureItemPrices.js'
 import { extractProductCode } from '../lib/extractProductCode.js'
+
+function productDesignation(item) {
+  const name = (item.label || item.product_name || '').trim()
+  const code = String(item.code ?? '').trim()
+  if (!code || name.split(/\s+/).includes(code)) return name
+  return name ? `${code} · ${name}` : code
+}
 
 export default {
   name: 'WebhookItemsList',
@@ -859,6 +866,7 @@ export default {
     }
 
     return {
+      productDesignation,
       claimUnits,
       hasFilledForms,
       filledFormsCount,

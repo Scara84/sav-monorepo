@@ -85,6 +85,17 @@ describe('WebhookItemsList.vue', () => {
     }
   })
 
+  it('affiche la référence article une fois et garde la désignation seule si elle manque', async () => {
+    await wrapper.setProps({ items: [
+      { id: '1', code: '3001-2K', label: 'Avocat' },
+      { id: '2', code: '6554-5K', label: '6554-5K Papaye' },
+      { id: '3', product_name: 'Poire' },
+    ] })
+    expect(wrapper.findAll('h3').map(title => title.text())).toEqual([
+      '3001-2K · Avocat', '6554-5K Papaye', 'Poire',
+    ])
+  })
+
   it('affiche correctement les éléments de la liste', () => {
     // Vérifier que le composant est bien monté
     expect(wrapper.exists()).toBe(true)
