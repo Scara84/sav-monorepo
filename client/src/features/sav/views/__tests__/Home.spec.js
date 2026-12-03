@@ -60,6 +60,29 @@ describe('Home.vue — input numéro facture cutover Story 5.7', () => {
     expect(w.get('#invoiceNumber').attributes('placeholder')).toBeUndefined()
   })
 
+  it.each([
+    [true, 'prestashop-proof', '#FA000171', true],
+    [true, 'prestashop-proof', '#FA000172', true],
+    [true, 'prestashop-proof', '#IN000173', true],
+    [true, 'development', '#FA000171', false],
+    [false, 'prestashop-proof', '#IN000173', false],
+  ])('validation de la référence selon le mode (%s, %s, %s)', async (dev, mode, ref, accepted) => {
+    vi.stubEnv('DEV', dev)
+    vi.stubEnv('MODE', mode)
+    try {
+      const w = makeWrapper()
+      expect(w.get('#invoice-hint').text()).toContain(accepted ? '#FA ou #IN' : 'F-2026-00001')
+      await w.get('#invoiceNumber').setValue(ref)
+      await w.get('#email').setValue('test@example.invalid')
+      await w.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(mocks.lookupCalls).toHaveLength(accepted ? 1 : 0)
+      w.unmount()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('saisie F-2025-12345 valide → submit fire + router.push InvoiceDetails', async () => {
     const w = makeWrapper()
     await w.find('#invoiceNumber').setValue('F-2025-12345')

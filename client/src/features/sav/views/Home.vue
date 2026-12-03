@@ -52,7 +52,7 @@
               Numéro de facture
             </label>
             <p id="invoice-hint" class="lookup-hint">
-              En haut à droite de votre facture, par exemple F-2026-00001.
+              En haut à droite de votre facture, {{ proofMode ? 'au format #FA ou #IN suivi de six chiffres' : 'par exemple F-2026-00001' }}.
             </p>
             <input
               type="text"
@@ -163,8 +163,13 @@ export default {
     async submitForm() {
       const invoiceNumber = (this.invoiceNumber || '').trim().toUpperCase()
       // Story 5.7 — input direct = numéro Pennylane F-YYYY-NNNNN (UX cutover Make).
-      if (!/^F-\d{4}-\d{1,8}$/.test(invoiceNumber)) {
-        this.showError('Le numéro de facture doit avoir le format F-AAAA-NNNNN (année puis 1 à 8 chiffres).')
+      const valid = this.proofMode
+        ? /^#(?:FA|IN)\d{6}$/.test(invoiceNumber)
+        : /^F-\d{4}-\d{1,8}$/.test(invoiceNumber)
+      if (!valid) {
+        this.showError(this.proofMode
+          ? 'Saisissez #FA ou #IN suivi de six chiffres.'
+          : 'Le numéro de facture doit avoir le format F-AAAA-NNNNN (année puis 1 à 8 chiffres).')
         return
       }
       try {
@@ -206,6 +211,9 @@ export default {
     },
   },
   computed: {
+    proofMode() {
+      return import.meta.env.DEV && import.meta.env.MODE === 'prestashop-proof'
+    },
     showAccessForm() {
       return this.$route?.query?.reason === 'session_expired'
     },
