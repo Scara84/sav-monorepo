@@ -293,12 +293,18 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     expect(initial.jsonBody).toMatchObject({ data: { sav: { stripeRefundAvailable: false } } })
 
     db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'stripe_refund',
-      status: 'confirmed', amount_cents: 875, external_reference: 're_fixture' }
+      status: 'confirmed', amount_cents: 875, external_reference: 're_manual' }
+    const manual = mockRes()
+    await handler(req('1'), manual)
+    expect(manual.jsonBody).toMatchObject({ data: { sav: { compensation: { refundDocumentReady: false } } } })
+
+    db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'stripe_refund',
+      status: 'confirmed', amount_cents: 875, external_reference: 're_fixture', stripe_attempted_at: '2026-12-03T08:30:00Z' }
     const tracked = mockRes()
     await handler(req('1'), tracked)
     expect(tracked.statusCode).toBe(200)
     expect(tracked.jsonBody).toMatchObject({ data: { sav: {
-      stripeRefundAvailable: true, compensation: { status: 'confirmed', externalReference: 're_fixture' },
+      stripeRefundAvailable: true, compensation: { status: 'confirmed', externalReference: 're_fixture', refundDocumentReady: true },
     } } })
   })
 

@@ -77,6 +77,8 @@ export interface SavDetailSav {
     mode: 'shop_code' | 'stripe_refund'
     amountCents: number
     status: 'reserved' | 'pending' | 'needs_action' | 'confirmed' | 'refused' | 'failed'
+    refundBlocksClosure?: boolean
+    refundDocumentReady?: boolean
     externalReference: string | null
   } | { status: 'unavailable' } | null
   id: number

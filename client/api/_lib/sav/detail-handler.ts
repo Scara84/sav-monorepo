@@ -379,6 +379,11 @@ function buildCoreHandler(savId: number): ApiHandler {
             amountCents: data.amount_cents,
             status: data.status,
             externalReference: data.external_reference,
+            ...(data.refund_blocks_closure === true && { refundBlocksClosure: true }),
+            ...(data.mode === 'stripe_refund' && {
+              refundDocumentReady: data.status === 'confirmed' && Boolean(data.stripe_attempted_at)
+                && /^re_[A-Za-z0-9_]+$/.test(data.external_reference ?? ''),
+            }),
           }
         } catch {
           sav.compensation = { status: 'unavailable' }

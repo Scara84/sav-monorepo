@@ -55,7 +55,15 @@ function makeSavPayload(
     creditNote: unknown
     stripeRefundAvailable: boolean
     shopCodeAvailable: boolean
-    compensation: { reservationId?: string; mode: string; status: string; amountCents: number; externalReference: string | null }
+    compensation: {
+      reservationId?: string
+      mode: string
+      status: string
+      amountCents: number
+      externalReference: string | null
+      refundDocumentReady?: boolean
+      refundBlocksClosure?: boolean
+    }
     invoiceSource: string
     creditNoteDegraded: boolean
   }> = {}
@@ -206,16 +214,16 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     wrapper.unmount()
   })
 
-  it.each(['avoir historique', 'code confirmé'])('permet la validation boutique avec %s et lignes arbitrées', async kind => {
+  it.each(['avoir historique', 'code confirmé', 'remboursement confirmé'])('permet la validation boutique avec %s et lignes arbitrées', async kind => {
     const payload = makeSavPayload({
       status: 'in_progress',
       invoiceSource: 'prestashop',
       lines: [{ id: 1, position: 1, validationStatus: 'ok', creditAmountCents: 200,
         qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
         unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }],
-      compensation: { mode: 'shop_code', status: kind === 'code confirmé' ? 'confirmed' : 'refused',
-        amountCents: 200, externalReference: kind === 'code confirmé' ? 'SAV-1234567890ABCDEF12345678' : null },
-      creditNote: kind === 'code confirmé' ? null : { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
+      compensation: { refundDocumentReady: kind === 'remboursement confirmé', mode: kind === 'remboursement confirmé' ? 'stripe_refund' : 'shop_code', status: kind === 'avoir historique' ? 'refused' : 'confirmed',
+        amountCents: 200, externalReference: kind === 'code confirmé' ? 'SAV-1234567890ABCDEF12345678' : kind === 'remboursement confirmé' ? 're_fixture' : null },
+      creditNote: kind !== 'avoir historique' ? null : { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
         issuedAt: '2026-04-01T10:00:00.000Z', totalTtcCents: 200, pdfWebUrl: '/test/avoir.pdf' },
     })
     const patchBodies: unknown[] = []
@@ -233,9 +241,23 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     await flushPromises()
     const validate = wrapper.get('[data-testid="sav-validate-btn"]')
     expect(validate.attributes('disabled')).toBeUndefined()
+    if (kind === 'remboursement confirmé') expect(wrapper.text()).toContain('justificatif du remboursement simulé')
     await validate.trigger('click')
     await flushPromises()
     expect(patchBodies).toEqual([expect.objectContaining({ status: 'validated' })])
+    wrapper.unmount()
+  })
+
+  it('masque la clôture après le retour bancaire sur une remise déjà validée', async () => {
+    const payload = makeSavPayload({ status: 'validated', invoiceSource: 'prestashop',
+      compensation: { mode: 'stripe_refund', status: 'failed', amountCents: 200, externalReference: 're_fixture', refundBlocksClosure: true } })
+    globalThis.fetch = vi.fn(async input => jsonResponse(200, String(input).includes('/api/auth/me') ? ME_RESPONSE : payload))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sav-close-btn"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Confirmez une compensation avant de clôturer')
     wrapper.unmount()
   })
 

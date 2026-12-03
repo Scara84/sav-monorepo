@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { renderShopVoucherPdf } from '../pdf/shop-voucher'
+import { renderShopRefundPdf } from '../pdf/shop-refund'
 import pLimit from 'p-limit'
 import { supabaseAdmin } from '../_typed-shim'
 import { sendMail, type SmtpAccount, type SmtpMailAttachment } from '../clients/smtp'
@@ -78,6 +79,12 @@ const voucherSnapshot = z.object({
   beneficiaryEmail: z.string().email(),
   totalAmountCents: z.number().int().positive().safe(),
   savReference: z.string().min(1),
+})
+
+const refundSnapshot = voucherSnapshot.omit({ code: true }).extend({
+  refundReference: z.string().regex(/^re_[A-Za-z0-9_]+$/),
+  confirmedAt: z.string().datetime({ offset: true }),
+  testMode: z.literal(true),
 })
 
 const BATCH_LIMIT = 100
@@ -314,6 +321,7 @@ export async function runRetryEmails({
       )
       .or('status.eq.pending,status.eq.failed')
       .neq('kind', 'sav_shop_voucher')
+      .neq('kind', 'sav_shop_refund')
       .lt('attempts', MAX_ATTEMPTS)
       .lte('scheduled_at', nowIso)
       .or(`next_attempt_at.is.null,next_attempt_at.lte.${nowIso}`)
@@ -411,9 +419,10 @@ export async function runRetryEmails({
           // retrouvé (anonymized RGPD ou supprimé), on traite comme opt-out
           // implicite (`member_not_found`) — pas d'envoi d'email à un
           // recipient qui n'existe plus côté DB.
+          const isShopDocument = row.kind === 'sav_shop_voucher' || row.kind === 'sav_shop_refund'
           const isMemberKind = MEMBER_KINDS.has(row.kind)
           if (isMemberKind && row.recipient_member_id !== null) {
-            if (row.kind === 'sav_shop_voucher' && memberLookupFailed) throw new Error('SHOP_VOUCHER_MEMBER_LOOKUP_FAILED')
+            if (isShopDocument && memberLookupFailed) throw new Error('SHOP_VOUCHER_MEMBER_LOOKUP_FAILED')
             const pref = memberPrefs.get(row.recipient_member_id)
             const memberMissing = pref === undefined
             // Story 6.7 — `weekly_recap` utilise sa propre pref (opt-in explicite).
@@ -421,7 +430,7 @@ export async function runRetryEmails({
             const optedOut =
               row.kind === 'weekly_recap'
                 ? pref?.weekly_recap === false
-                : row.kind !== 'sav_shop_voucher' && pref?.status_updates === false
+                : !isShopDocument && pref?.status_updates === false
             if (memberMissing || optedOut) {
               const lastError = memberMissing ? 'member_not_found' : 'member_opt_out'
               const { error: cancelErr } = await admin
@@ -487,6 +496,18 @@ export async function runRetryEmails({
             }), ATTACHMENT_RESOLVE_TIMEOUT_MS, 'shop_voucher_pdf')
             if (!content.length) throw new Error('SHOP_VOUCHER_PDF_EMPTY')
             pdfAttachment = { filename: `Bon-boutique-SAV-${row.sav_id}.pdf`, content }
+          } else if (row.kind === 'sav_shop_refund') {
+            const snapshot = refundSnapshot.safeParse(row.template_data)
+            if (!snapshot.success || row.recipient_operator_id !== null ||
+                snapshot.data.memberId !== row.recipient_member_id || snapshot.data.savId !== row.sav_id ||
+                snapshot.data.beneficiaryEmail !== row.recipient_email) {
+              throw new Error('SHOP_REFUND_RECIPIENT_OR_DATA_INVALID')
+            }
+            const content = await withTimeout(renderShopRefundPdf(snapshot.data).catch(() => {
+              throw new Error('SHOP_REFUND_PDF_GENERATION_FAILED')
+            }), ATTACHMENT_RESOLVE_TIMEOUT_MS, 'shop_refund_pdf')
+            if (!content.length) throw new Error('SHOP_REFUND_PDF_EMPTY')
+            pdfAttachment = { filename: `Justificatif-remboursement-SAV-${row.sav_id}.pdf`, content }
           } else if (row.kind === 'sav_validated') {
             if (row.sav_id !== null && row.sav_id !== undefined) {
               creditNoteTtcCents = await resolveCreditNoteTtcCents(row.sav_id, { requestId })
@@ -594,9 +615,14 @@ export async function runRetryEmails({
               return
             }
           }
+          if (row.kind === 'sav_shop_refund') {
+            const ready = await admin.rpc('shop_refund_notification_ready', { p_id: row.id, p_snapshot: row.template_data })
+            if (ready.error) throw new Error('SHOP_REFUND_CHECK_FAILED')
+            if (ready.data !== true) return
+          }
           const sendPromise = sendMail({
             to: row.recipient_email,
-            ...(row.kind === 'sav_shop_voucher' && { requireOriginalRecipient: true }),
+            ...(isShopDocument && { requireOriginalRecipient: true }),
             subject: rendered.subject,
             html: rendered.html,
             text: rendered.text,
@@ -605,7 +631,7 @@ export async function runRetryEmails({
           })
           // Pour le bon nominatif, attendre que le transport se termine avec ses
           // timeouts natifs. Un ACK perdu après acceptation SMTP reste ambigu.
-          const info = row.kind === 'sav_shop_voucher'
+          const info = isShopDocument
             ? await sendPromise
             : await withTimeout(sendPromise, SEND_TIMEOUT_MS, 'smtp_send')
 

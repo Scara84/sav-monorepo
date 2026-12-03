@@ -114,7 +114,7 @@ const state = vi.hoisted(
 vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
   function buildEmailOutboxBuilder(): unknown {
     let updatePatch: Record<string, unknown> | null = null
-    let excludedKind: string | null = null
+    const excludedKinds = new Set<string>()
     let selectingVerify: { column: string } | null = null
     let verifyTargetId: number | null = null
     const out: Record<string, unknown> = {}
@@ -127,7 +127,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
     }
     out['or'] = () => out
     out['neq'] = (_column: string, value: string) => {
-      excludedKind = value
+      excludedKinds.add(value)
       return out
     }
     out['lt'] = () => out
@@ -139,7 +139,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
     out['limit'] = (_n: number) => {
       // Termine la chaîne SELECT — résout la promise.
       return Promise.resolve({
-        data: state.outboxRows.filter(r => (r.status === 'pending' || r.status === 'failed') && r.kind !== excludedKind).slice(0, _n),
+        data: state.outboxRows.filter(r => (r.status === 'pending' || r.status === 'failed') && !excludedKinds.has(r.kind)).slice(0, _n),
         error: null,
       })
     }
@@ -768,7 +768,7 @@ describe('runRetryEmails (Story 6.6)', () => {
   })
 
   it('fallback sans claim : traite les autres messages quand les 100 premières lignes sont des bons', async () => {
-    state.outboxRows = Array.from({ length: 100 }, (_, id) => makeRow({ id, kind: 'sav_shop_voucher' }))
+    state.outboxRows = Array.from({ length: 100 }, (_, id) => makeRow({ id, kind: id % 2 ? 'sav_shop_voucher' : 'sav_shop_refund' }))
     state.outboxRows.push(makeRow({ id: 101 }))
     state.membersById.set(100, { id: 100, notification_prefs: {} })
     expect(await runRetryEmails({ requestId: 'queue' })).toMatchObject({ scanned: 1, sent: 1 })

@@ -21,6 +21,7 @@ export const MEMBER_KINDS: ReadonlySet<string> = new Set([
   'sav_in_progress',
   'sav_validated',
   'sav_shop_voucher',
+  'sav_shop_refund',
   'sav_closed',
   'sav_cancelled',
   'sav_received',

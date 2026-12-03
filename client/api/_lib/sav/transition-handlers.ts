@@ -205,6 +205,14 @@ function mapRpcError(
     })
     return
   }
+  if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
+    sendError(res, 'BUSINESS_RULE', 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.', requestId, { code })
+    return
+  }
+  if (code === 'SHOP_REFUND_REQUIRED') {
+    sendError(res, 'BUSINESS_RULE', 'Le remboursement Stripe doit être confirmé avant la validation.', requestId, { code })
+    return
+  }
   if (code === 'SHOP_CODE_REQUIRED') {
     sendError(res, 'BUSINESS_RULE', 'Le code boutique doit être confirmé avant la validation.', requestId, { code })
     return

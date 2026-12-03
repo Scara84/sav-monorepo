@@ -510,14 +510,18 @@ const confirmedShopCode = computed(() => {
   const operation = sav.value?.compensation
   return isShopInvoice.value && operation?.status === 'confirmed' && operation.mode === 'shop_code' && Boolean(operation.externalReference)
 })
+const confirmedRefund = computed(() => {
+  const operation = sav.value?.compensation
+  return isShopInvoice.value && operation?.status === 'confirmed' && operation.mode === 'stripe_refund' && operation.refundDocumentReady === true
+})
 const showValidateButton = computed(() =>
-  isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value) || confirmedShopCode.value) && allowsTransition('validated')
+  isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value) || confirmedShopCode.value || confirmedRefund.value) && allowsTransition('validated')
 )
 const validating = ref(false)
 
 const hasCreditNotePdf = computed<boolean>(() => Boolean(creditNote.value?.pdfWebUrl))
 const validationDocumentReady = computed<boolean>(
-  () => confirmedShopCode.value || (hasCreditNotePdf.value && !creditNoteDegraded.value)
+  () => confirmedShopCode.value || confirmedRefund.value || (hasCreditNotePdf.value && !creditNoteDegraded.value)
 )
 const validateDisabled = computed<boolean>(
   () => !canValidate.value || !validationDocumentReady.value || validating.value
@@ -525,6 +529,7 @@ const validateDisabled = computed<boolean>(
 const validateTitle = computed<string>(() => {
   if (!sav.value?.lines.length) return 'Ajoutez une ligne avant de valider'
   if (!canValidate.value) return 'Corrige les lignes en erreur avant de valider'
+  if (confirmedRefund.value) return 'Valider le SAV et envoyer le justificatif du remboursement simulé en PDF'
   if (confirmedShopCode.value) return 'Valider le SAV et envoyer le bon boutique en PDF'
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier le bon SAV'
   if (creditNote.value && !hasCreditNotePdf.value) return 'Le PDF du bon SAV doit être disponible avant la validation'
@@ -589,6 +594,16 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
         await refresh()
         toastMessage.value = 'Des lignes sont encore en erreur — valider impossible.'
         opts.onLinesBlocked?.()
+        return false
+      }
+      if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
+        await refresh()
+        toastMessage.value = 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.'
+        return false
+      }
+      if (code === 'SHOP_REFUND_REQUIRED') {
+        await refresh()
+        toastMessage.value = 'Le remboursement Stripe doit être confirmé avant la validation.'
         return false
       }
       if (code === 'SHOP_CODE_REQUIRED') {
@@ -666,7 +681,9 @@ function isTransitioning(s: SavStatus): boolean {
 // Boutons header — lisibilité Vue.
 const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
-const showCloseButton = computed(() => !compensationInProgress.value && allowsTransition('closed'))
+const failedRefundBlocksClosure = computed(() => isShopInvoice.value && sav.value?.status === 'validated'
+  && sav.value.compensation?.status !== 'unavailable' && sav.value.compensation?.refundBlocksClosure === true)
+const showCloseButton = computed(() => !compensationInProgress.value && !failedRefundBlocksClosure.value && allowsTransition('closed'))
 const showCancelButton = computed(() => !compensationInProgress.value && allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
@@ -849,6 +866,8 @@ const creditNotePdfPhase = computed<'ready' | 'pending' | 'failed'>(() =>
 )
 
 const accountingInstruction = computed(() => {
+  if (failedRefundBlocksClosure.value) return 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.'
+  if (confirmedRefund.value && showValidateButton.value) return 'La validation enverra le justificatif du remboursement simulé en PDF à l’adresse de la commande.'
   if (confirmedShopCode.value && showValidateButton.value) return 'La validation enverra le bon de réduction en PDF à son bénéficiaire.'
   if (isShopInvoice.value || !isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier si un avoir a déjà été émis.'
