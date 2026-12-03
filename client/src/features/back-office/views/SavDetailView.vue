@@ -506,27 +506,29 @@ async function submitCompensation(mode: ShopMode): Promise<void> {
     submittingCompensation.value = false
   }
 }
+const confirmedShopCode = computed(() => {
+  const operation = sav.value?.compensation
+  return isShopInvoice.value && operation?.status === 'confirmed' && operation.mode === 'shop_code' && Boolean(operation.externalReference)
+})
 const showValidateButton = computed(() =>
-  isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value)) && allowsTransition('validated')
+  isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value) || confirmedShopCode.value) && allowsTransition('validated')
 )
 const validating = ref(false)
 
-// Story V1.13 AC#8 (D-1=a, D-5) — gate « Valider » :
-// PDF avoir requis (creditNote.pdfWebUrl présent) + creditNote non dégradé.
-// Priorité du title : lignes en erreur > bon SAV manquant > nominal.
 const hasCreditNotePdf = computed<boolean>(() => Boolean(creditNote.value?.pdfWebUrl))
-const validateGateAllowsPdf = computed<boolean>(
-  () => hasCreditNotePdf.value && !creditNoteDegraded.value
+const validationDocumentReady = computed<boolean>(
+  () => confirmedShopCode.value || (hasCreditNotePdf.value && !creditNoteDegraded.value)
 )
 const validateDisabled = computed<boolean>(
-  () => !canValidate.value || !validateGateAllowsPdf.value || validating.value
+  () => !canValidate.value || !validationDocumentReady.value || validating.value
 )
 const validateTitle = computed<string>(() => {
   if (!sav.value?.lines.length) return 'Ajoutez une ligne avant de valider'
   if (!canValidate.value) return 'Corrige les lignes en erreur avant de valider'
+  if (confirmedShopCode.value) return 'Valider le SAV et envoyer le bon boutique en PDF'
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier le bon SAV'
   if (creditNote.value && !hasCreditNotePdf.value) return 'Le PDF du bon SAV doit être disponible avant la validation'
-  if (!validateGateAllowsPdf.value) return "Générez d'abord le bon SAV"
+  if (!validationDocumentReady.value) return "Générez d'abord le bon SAV"
   return 'Valider le SAV'
 })
 
@@ -587,6 +589,11 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
         await refresh()
         toastMessage.value = 'Des lignes sont encore en erreur — valider impossible.'
         opts.onLinesBlocked?.()
+        return false
+      }
+      if (code === 'SHOP_CODE_REQUIRED') {
+        await refresh()
+        toastMessage.value = 'Le code boutique doit être confirmé avant la validation.'
         return false
       }
       if (code === 'CREDIT_NOTE_PDF_REQUIRED') {
@@ -842,6 +849,7 @@ const creditNotePdfPhase = computed<'ready' | 'pending' | 'failed'>(() =>
 )
 
 const accountingInstruction = computed(() => {
+  if (confirmedShopCode.value && showValidateButton.value) return 'La validation enverra le bon de réduction en PDF à son bénéficiaire.'
   if (isShopInvoice.value || !isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier si un avoir a déjà été émis.'
   if (creditNote.value && !hasCreditNotePdf.value) {

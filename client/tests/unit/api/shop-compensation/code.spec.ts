@@ -92,5 +92,6 @@ describe('émission du code pour un dossier arbitré', () => {
     expect((await issue()).jsonBody).toEqual({ code: 'SAV-A012345678901234567890AB' })
     expect(issued.size).toBe(1)
     expect(post).toHaveBeenCalledTimes(2)
+    expect(rpc.mock.calls.filter(([name]) => name === 'confirm_shop_compensation')).toHaveLength(2)
   })
 })

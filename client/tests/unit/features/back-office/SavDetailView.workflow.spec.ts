@@ -206,14 +206,16 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     wrapper.unmount()
   })
 
-  it('permet de valider un dossier boutique historique avec PDF et lignes arbitrées', async () => {
+  it.each(['avoir historique', 'code confirmé'])('permet la validation boutique avec %s et lignes arbitrées', async kind => {
     const payload = makeSavPayload({
       status: 'in_progress',
       invoiceSource: 'prestashop',
       lines: [{ id: 1, position: 1, validationStatus: 'ok', creditAmountCents: 200,
         qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
         unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }],
-      creditNote: { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
+      compensation: { mode: 'shop_code', status: kind === 'code confirmé' ? 'confirmed' : 'refused',
+        amountCents: 200, externalReference: kind === 'code confirmé' ? 'SAV-1234567890ABCDEF12345678' : null },
+      creditNote: kind === 'code confirmé' ? null : { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
         issuedAt: '2026-04-01T10:00:00.000Z', totalTtcCents: 200, pdfWebUrl: '/test/avoir.pdf' },
     })
     const patchBodies: unknown[] = []
@@ -257,6 +259,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
     await flushPromises()
     expect(wrapper.text()).toContain('Montant réservé')
+    expect(wrapper.find('[data-testid="sav-validate-btn"]').exists()).toBe(false)
     await wrapper.findAll('button').find(btn => btn.text().includes('Reprendre l’émission du code'))!.trigger('click')
     await flushPromises()
     expect(calls).toEqual([{ amountCents: 750 }])

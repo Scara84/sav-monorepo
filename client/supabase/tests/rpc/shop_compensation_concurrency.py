@@ -12,6 +12,7 @@ from shop_fixture_db import HERE, disposable_database
 def run_suite(directory):
     with disposable_database(directory) as (env, psql, run, sql):
         run(*psql, "-f", HERE / "shop_compensation.test.sql")
+        run(*psql, "-f", HERE / "shop_voucher_notification.test.sql")
         run(*psql, "-f", HERE / "shop_stripe_refund.test.sql")
         run(*psql, "-f", HERE / "reconcile_shop_stripe_refund.test.sql")
         for first, second in [("shop_code", "stripe_refund"), ("stripe_refund", "shop_code"),

@@ -84,6 +84,7 @@ export interface CommentAddedEmailData {
 export type TransactionalKind =
   | 'sav_in_progress'
   | 'sav_validated'
+  | 'sav_shop_voucher'
   | 'sav_closed'
   | 'sav_cancelled'
   | 'sav_received_operator'

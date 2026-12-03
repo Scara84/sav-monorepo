@@ -1,3 +1,4 @@
+import { renderShopVoucher } from './shop-voucher'
 /**
  * Story 6.6 AC #5 — Dispatcher renderEmailTemplate(kind, data).
  *
@@ -40,6 +41,8 @@ export function renderEmailTemplate(
       return renderSavInProgress(data as TransitionEmailData)
     case 'sav_validated':
       return renderSavValidated(data as TransitionEmailData)
+    case 'sav_shop_voucher':
+      return renderShopVoucher(data as TransitionEmailData)
     case 'sav_closed':
       return renderSavClosed(data as TransitionEmailData)
     case 'sav_cancelled':
@@ -83,6 +86,7 @@ export function renderEmailTemplate(
 export const TRANSACTIONAL_KINDS: ReadonlyArray<TransactionalKind> = [
   'sav_in_progress',
   'sav_validated',
+  'sav_shop_voucher',
   'sav_closed',
   'sav_cancelled',
   'sav_received_operator',

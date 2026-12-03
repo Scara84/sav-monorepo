@@ -153,6 +153,13 @@ describe('SM-05 replyTo propagé sur compte sav', () => {
   })
 })
 
+it('bloque une redirection SMTP pour un bon nominatif', async () => {
+  vi.stubEnv('EMAIL_REDIRECT_ALL_TO', 'autre@example.test')
+  await expect(sendMail({ to: 'beneficiaire@example.test', subject: 'Bon boutique', html: '<p>Bon</p>',
+    requireOriginalRecipient: true })).rejects.toThrow('SMTP_ORIGINAL_RECIPIENT_REQUIRED')
+  expect(mocks.sendMailCalls).toHaveLength(0)
+})
+
 describe('SM-07 EMAIL_REDIRECT_ALL_TO — mode test, redirect global des destinataires', () => {
   it('var définie → to remplacé, sujet préfixé [TEST→destinataire-réel]', async () => {
     vi.stubEnv('EMAIL_REDIRECT_ALL_TO', 'anthony.scaramuzza@fruitstock.eu')

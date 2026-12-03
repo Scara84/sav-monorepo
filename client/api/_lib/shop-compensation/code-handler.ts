@@ -43,7 +43,13 @@ export function shopCodeHandler(savId: number): ApiHandler {
       }
       const operation = reservation.data
       if (operation.status === 'refused') return sendError(res, 'BUSINESS_RULE', 'La boutique a refusé cette émission. Aucun code créé.', requestId)
-      if (operation.status === 'confirmed') return res.status(200).json({ code: operation.external_reference })
+      if (operation.status === 'confirmed') {
+        const replay = await admin.rpc('confirm_shop_compensation', {
+          p_reservation_id: operation.id, p_external_reference: operation.external_reference,
+        })
+        if (replay.error) throw replay.error
+        return res.status(200).json({ code: operation.external_reference })
+      }
       const response = await fetch(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         redirect: 'error', signal: AbortSignal.timeout(8_000),

@@ -25,6 +25,8 @@ export interface SmtpMailAttachment {
 }
 
 export interface SmtpMailInput {
+  /** Un bon nominatif ne peut être remis qu’à son bénéficiaire. */
+  requireOriginalRecipient?: boolean
   to: string
   subject: string
   html: string
@@ -140,6 +142,9 @@ export async function sendMail(input: SmtpMailInput): Promise<SmtpSendResult> {
   const from = process.env[fromKey]
   if (!from) throw new Error(`${fromKey} manquant`)
   const { to, subject } = resolveRecipient(input.to, input.subject)
+  if (input.requireOriginalRecipient && to !== input.to) {
+    throw new Error('SMTP_ORIGINAL_RECIPIENT_REQUIRED')
+  }
   const mail: Parameters<Transporter['sendMail']>[0] = {
     from,
     to,
