@@ -41,6 +41,7 @@ interface SavRow {
   status: string
   version: number
   member_id: number
+  invoice_source: string | null
   group_id: number | null
   received_at: string
   taken_at: string | null
@@ -145,7 +146,7 @@ const coreHandler: ApiHandler = async (req, res) => {
     // Implémentation Supabase via `.or('member_id.eq.X,group_id.eq.Y')`. Si le
     // user N'EST PAS manager, on ne pose que le filtre `member_id`.
     const savSelect = `
-      id, reference, status, version, member_id, group_id,
+      id, reference, status, version, member_id, group_id, invoice_source,
       received_at, taken_at, validated_at, closed_at, cancelled_at,
       total_amount_cents,
       members:members!sav_member_id_fkey ( first_name, last_name ),
@@ -339,6 +340,8 @@ const coreHandler: ApiHandler = async (req, res) => {
       files: typeof files
       comments: typeof comments
       creditNote: typeof creditNote
+      shopCode?: { code: string; amountCents: number }
+      shopCodeUnavailable?: true
       member?: { firstName: string | null; lastName: string | null }
     }
 
@@ -367,6 +370,32 @@ const coreHandler: ApiHandler = async (req, res) => {
       payloadData.member = {
         firstName: sav.members?.first_name ?? null,
         lastName: sav.members?.last_name ?? null,
+      }
+    }
+
+    if (sav.invoice_source === 'prestashop' && sav.member_id === memberId) {
+      try {
+        const { data: operation, error } = await admin.rpc('get_shop_compensation', { p_sav_id: id })
+        if (error) throw new Error('read')
+        if (
+          operation?.mode === 'shop_code' && operation.status === 'confirmed' &&
+          operation.sav_id === id && typeof operation.external_reference === 'string' &&
+          operation.external_reference.trim() && Number.isSafeInteger(operation.amount_cents) &&
+          operation.amount_cents > 0
+        ) {
+          // Le propriétaire pouvait encore changer entre la première lecture et la réservation.
+          // Après réservation, la base verrouille définitivement cette identité.
+          const owner = await admin.from('sav').select('id').eq('id', id).eq('member_id', memberId).maybeSingle()
+          if (owner.error) throw new Error('ownership')
+          if (!owner.data) {
+            sendError(res, 'NOT_FOUND', 'SAV introuvable', requestId)
+            return
+          }
+          payloadData.shopCode = { code: operation.external_reference, amountCents: operation.amount_cents }
+        }
+      } catch {
+        logger.warn('self-service.sav-detail.shop_code_unavailable', { requestId, savId: id })
+        payloadData.shopCodeUnavailable = true
       }
     }
 

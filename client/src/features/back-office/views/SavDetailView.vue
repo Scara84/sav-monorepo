@@ -159,6 +159,7 @@ function scrollToFirstBlocking(event: Event): void {
 }
 
 const isShopInvoice = computed(() => sav.value?.invoiceSource === 'prestashop')
+const compensationLocksLines = computed(() => ['reserved', 'confirmed'].includes(sav.value?.compensation?.status ?? ''))
 const showPreview = computed(
   () => sav.value?.status === 'in_progress' || sav.value?.status === 'validated'
 )
@@ -438,6 +439,42 @@ const {
   retryable: identityRetryable, retry: retryIdentity,
 } = useCurrentUser()
 const isOperator = computed(() => currentUser.value?.type === 'operator')
+const sendingShopCode = ref(false)
+const mayChooseCompensation = computed(() => isOperator.value && (
+  currentUser.value?.role === 'admin' || (currentUser.value?.role === 'sav-operator' && currentUser.value.sub === sav.value?.assignedTo)
+))
+const shopCodeAmount = computed(() => {
+  const compensation = sav.value?.compensation
+  return compensation?.status === 'reserved' ? compensation.amountCents : preview.totalTtcCents.value
+})
+const canIssueShopCode = computed(() => {
+  const dossier = sav.value
+  if (!dossier?.shopCodeAvailable || !isShopInvoice.value || !mayChooseCompensation.value) return false
+  if (dossier.compensation && dossier.compensation.status !== 'refused') return dossier.compensation.status === 'reserved' && dossier.compensation.mode === 'shop_code'
+  return ['in_progress', 'validated'].includes(dossier.status) && canValidate.value &&
+    !preview.anyLineBlocking.value && shopCodeAmount.value > 0 && !creditNote.value && !creditNoteDegraded.value
+})
+async function issueShopCode(): Promise<void> {
+  const id = sav.value?.id
+  if (!id || sendingShopCode.value || !canIssueShopCode.value) return
+  const amountCents = shopCodeAmount.value
+  if (!window.confirm(`Confirmer le code boutique de ${formatEur(amountCents)} TTC pour ce dossier ?`)) return
+  sendingShopCode.value = true
+  try {
+    const response = await fetch(`/api/sav/${id}/shop-code`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ amountCents }), signal: AbortSignal.timeout(15_000),
+    })
+    if (savId.value !== id) return
+    const result = await response.json()
+    toastMessage.value = response.ok ? 'Code boutique disponible sur la fiche.' : result.error?.message ?? 'Émission non confirmée.'
+  } catch {
+    if (savId.value === id) toastMessage.value = 'Réponse interrompue. Vérifiez le suivi avant de reprendre.'
+  } finally {
+    if (savId.value === id) await refresh()
+    sendingShopCode.value = false
+  }
+}
 const showValidateButton = computed(() =>
   isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value)) && allowsTransition('validated')
 )
@@ -591,8 +628,8 @@ function isTransitioning(s: SavStatus): boolean {
 // Boutons header — lisibilité Vue.
 const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
-const showCloseButton = computed(() => allowsTransition('closed'))
-const showCancelButton = computed(() => allowsTransition('cancelled'))
+const showCloseButton = computed(() => sav.value?.compensation?.status !== 'reserved' && allowsTransition('closed'))
+const showCancelButton = computed(() => sav.value?.compensation?.status !== 'reserved' && allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
   await transitionStatus('received')
@@ -1492,8 +1529,21 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           </div>
           <div v-if="isShopInvoice">
             <dt>Compensation boutique</dt>
-            <dd>Code de réduction indisponible</dd>
-            <dd>Remboursement indisponible</dd>
+            <dd v-if="sav.compensation?.status === 'unavailable'">Suivi de la compensation indisponible</dd>
+            <template v-else-if="sav.compensation">
+              <dd>{{ sav.compensation.mode === 'shop_code' ? 'Code de réduction' : 'Remboursement Stripe' }} · {{ formatEur(sav.compensation.amountCents) }} TTC</dd>
+              <dd>{{ sav.compensation.status === 'confirmed' ? 'Compensation confirmée' : sav.compensation.status === 'refused' ? 'Compensation refusée' : 'Montant réservé' }}</dd>
+              <dd v-if="sav.compensation.externalReference">Référence {{ sav.compensation.externalReference }}</dd>
+            </template>
+            <template v-else>
+              <dd v-if="!canIssueShopCode">Code de réduction indisponible</dd>
+              <dd>Remboursement indisponible</dd>
+            </template>
+            <dd v-if="canIssueShopCode">
+              <button type="button" class="workflow-btn" :disabled="sendingShopCode" @click="issueShopCode">
+                {{ sav.compensation?.status === 'reserved' ? 'Reprendre l’émission du code' : 'Émettre un code boutique' }}
+              </button>
+            </dd>
           </div>
           <div v-else>
             <dt>Avoir</dt>
@@ -1832,7 +1882,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm"
-                    :disabled="sav.status !== 'in_progress'"
+                    :disabled="sav.status !== 'in_progress' || compensationLocksLines"
                     :id="`edit-line-${l.id}`"
                     :data-testid="`edit-line-${l.id}`"
                     @click="beginEditLine(l)"
@@ -1842,7 +1892,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm btn-danger"
-                    :disabled="sav.status !== 'in_progress'"
+                    :disabled="sav.status !== 'in_progress' || compensationLocksLines"
                     :data-testid="`delete-line-${l.id}`"
                     @click="deleteLineConfirmed(l)"
                   >
@@ -1911,7 +1961,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           </span>
         </div>
 
-        <div v-if="sav.status === 'in_progress'" class="lines-actions">
+        <div v-if="sav.status === 'in_progress' && !compensationLocksLines" class="lines-actions">
           <button
             type="button"
             class="btn-primary"

@@ -86,6 +86,28 @@ describe('MemberSavDetailView — bouton Télécharger PDF (Story 6.4)', () => {
     globalThis.fetch = originalFetch
   })
 
+  it('affiche le code boutique et sa valeur TTC au propriétaire', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(jsonResponse(200, {
+      data: { ...BASE_DETAIL, shopCode: { code: 'TEST-CODE', amountCents: 1990 } },
+    }))
+    const wrapper = await mountAt('123')
+    await flushPromises()
+    expect(wrapper.text()).toContain('TEST-CODE')
+    expect(wrapper.text()).toMatch(/19,90\s*€ TTC/)
+    wrapper.unmount()
+  })
+
+  it('conserve le résumé et signale la lecture indisponible du code', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(jsonResponse(200, {
+      data: { ...BASE_DETAIL, shopCodeUnavailable: true },
+    }))
+    const wrapper = await mountAt('123')
+    await flushPromises()
+    expect(wrapper.text()).toContain(BASE_DETAIL.reference)
+    expect(wrapper.text()).toContain('Le suivi du code boutique est temporairement indisponible')
+    wrapper.unmount()
+  })
+
   it('AC#1 (a) creditNote.hasPdf=true → bouton "Télécharger bon SAV" avec href /api/credit-notes/{number}/pdf', async () => {
     const detail = {
       ...BASE_DETAIL,
@@ -136,12 +158,14 @@ describe('MemberSavDetailView — bouton Télécharger PDF (Story 6.4)', () => {
         data: {
           ...BASE_DETAIL,
           member: { firstName: 'Marie', lastName: null },
+          shopCode: { code: 'CODE-TIERS', amountCents: 1990 },
           creditNote: { number: 'AV-2026-00042', hasPdf: true },
         },
       })
     )
     const wrapper = await mountAt('123')
     await flushPromises()
+    expect(wrapper.text()).not.toContain('CODE-TIERS')
     expect(wrapper.text()).toContain('AV-2026-00042')
     expect(wrapper.find('[data-testid="download-credit-note-pdf"]').exists()).toBe(false)
   })

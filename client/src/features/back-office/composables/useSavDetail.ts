@@ -70,6 +70,13 @@ export interface SavDetailFile {
 }
 
 export interface SavDetailSav {
+  shopCodeAvailable?: boolean
+  compensation?: {
+    mode: 'shop_code' | 'stripe_refund'
+    amountCents: number
+    status: 'reserved' | 'confirmed' | 'refused'
+    externalReference: string | null
+  } | { status: 'unavailable' } | null
   id: number
   reference: string
   status: string

@@ -75,6 +75,8 @@ export interface MemberSavDetail {
   lines: MemberSavLine[]
   files: MemberSavFile[]
   comments: MemberSavComment[]
+  shopCode?: { code: string; amountCents: number }
+  shopCodeUnavailable?: true
   creditNote: MemberSavCreditNote | null
   // Story 6.5 — présent uniquement quand un manager consulte un SAV d'un autre adhérent
   // de son groupe (badge UI). Pour les SAV propres → champ absent. Privacy : pas d'email.

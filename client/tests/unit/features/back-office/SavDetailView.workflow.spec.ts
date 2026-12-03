@@ -53,6 +53,8 @@ function makeSavPayload(
     version: number
     lines: unknown[]
     creditNote: unknown
+    shopCodeAvailable: boolean
+    compensation: { mode: string; status: string; amountCents: number; externalReference: string | null }
     invoiceSource: string
     creditNoteDegraded: boolean
   }> = {}
@@ -66,6 +68,8 @@ function makeSavPayload(
         version: overrides.version ?? 2,
         groupId: null,
         invoiceRef: 'FAC-1',
+        shopCodeAvailable: overrides.shopCodeAvailable,
+        compensation: overrides.compensation,
         invoiceSource: overrides.invoiceSource ?? null,
         invoiceFdpCents: 0,
         totalAmountCents: 1500,
@@ -228,6 +232,34 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     await validate.trigger('click')
     await flushPromises()
     expect(patchBodies).toEqual([expect.objectContaining({ status: 'validated' })])
+    wrapper.unmount()
+  })
+
+  it('reprend le montant réservé et retrouve le code confirmé après rechargement', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const calls: unknown[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
+      if (String(input).endsWith('/shop-code') && init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)))
+        return jsonResponse(200, { code: 'SAV-TEST' })
+      }
+      return jsonResponse(200, makeSavPayload({
+        status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true,
+        compensation: { mode: 'shop_code', status: calls.length ? 'confirmed' : 'reserved',
+          amountCents: 750, externalReference: calls.length ? 'SAV-TEST' : null },
+      }))
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Montant réservé')
+    await wrapper.findAll('button').find(btn => btn.text().includes('Reprendre l’émission du code'))!.trigger('click')
+    await flushPromises()
+    expect(calls).toEqual([{ amountCents: 750 }])
+    expect(wrapper.text()).toContain('Compensation confirmée')
+    expect(wrapper.text()).toContain('Référence SAV-TEST')
     wrapper.unmount()
   })
 

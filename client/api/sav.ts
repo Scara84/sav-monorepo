@@ -12,6 +12,7 @@ import {
   savCommentsPostHandler,
   savDuplicateHandler,
 } from './_lib/sav/productivity-handlers'
+import { shopCodeHandler } from './_lib/shop-compensation/code-handler'
 import { emitCreditNoteHandler } from './_lib/credit-notes/emit-handler'
 import { fileThumbnailHandler } from './_lib/sav/file-thumbnail-handler'
 import { fileDownloadHandler } from './_lib/sav/file-download-handler'
@@ -128,6 +129,7 @@ const ALLOWED_OPS = new Set([
   'comments',
   'duplicate',
   'credit-notes',
+  'shop-code',
   'file-thumbnail',
   'file-download',
   'admin-upload-session',
@@ -339,13 +341,13 @@ const dispatch: ApiHandler = async (req, res) => {
   }
 
   // Story 4.4 — POST /api/sav/:id/credit-notes
-  if (op === 'credit-notes') {
+  if (op === 'credit-notes' || op === 'shop-code') {
     if (method !== 'POST') {
       res.setHeader('Allow', 'POST')
       sendError(res, 'METHOD_NOT_ALLOWED', 'Méthode non supportée', requestId)
       return
     }
-    return emitCreditNoteHandler(savId)(req, res)
+    return (op === 'shop-code' ? shopCodeHandler : emitCreditNoteHandler)(savId)(req, res)
   }
 
   // Story 4.8 — POST /api/sav/:id/import-supplier-prices (preview parse)

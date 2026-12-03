@@ -1,0 +1,68 @@
+import { z } from 'zod'
+import { supabaseAdmin } from '../clients/supabase-admin'
+import { sendError } from '../errors'
+import { withRateLimit } from '../middleware/with-rate-limit'
+import { ensureRequestId } from '../request-id'
+import type { ApiHandler } from '../types'
+import { shopCodeConnector } from './connector'
+
+const requestBody = z.object({ amountCents: z.number().int().positive().safe() }).strict()
+const voucher = z.object({ code: z.string().regex(/^SAV-[A-F0-9]{24}$/) })
+
+export function shopCodeHandler(savId: number): ApiHandler {
+  return withRateLimit({
+    bucketPrefix: 'shop-compensation:code',
+    keyFrom: req => req.user?.type === 'operator' ? `op:${req.user.sub}` : undefined,
+    max: 10,
+    window: '1m',
+  })(async (req, res) => {
+    const requestId = ensureRequestId(req)
+    const actor = req.user
+    if (actor?.type !== 'operator') return sendError(res, 'FORBIDDEN', 'Accès gestionnaire requis.', requestId)
+    const input = requestBody.safeParse(req.body)
+    if (!input.success) return sendError(res, 'VALIDATION_FAILED', 'Montant TTC invalide.', requestId)
+    const endpoint = shopCodeConnector()
+    if (!endpoint) return sendError(res, 'DEPENDENCY_DOWN', 'Émission du code indisponible.', requestId)
+    const admin = supabaseAdmin()
+    try {
+      const reservation = await admin.rpc('reserve_shop_compensation', {
+        p_sav_id: savId, p_mode: 'shop_code', p_amount_cents: input.data.amountCents,
+        p_actor_operator_id: actor.sub,
+      })
+      if (reservation.error) {
+        const error = reservation.error.message
+        if (error === 'SHOP_COMPENSATION_FORBIDDEN') return sendError(res, 'FORBIDDEN', 'Action réservée au gestionnaire assigné ou à un administrateur.', requestId)
+        if (error === 'SHOP_COMPENSATION_CONFLICT') return sendError(res, 'CONFLICT', 'Une autre compensation est déjà réservée.', requestId)
+        if (['SHOP_COMPENSATION_SOURCE','SHOP_COMPENSATION_INELIGIBLE','SHOP_COMPENSATION_LINES_INVALID','SHOP_COMPENSATION_AMOUNT_MISMATCH'].includes(error)) {
+          return sendError(res, 'BUSINESS_RULE', 'Le dossier ou le montant ne permet plus cette compensation.', requestId)
+        }
+        throw reservation.error
+      }
+      const operation = reservation.data
+      if (operation.status === 'confirmed') return res.status(200).json({ code: operation.external_reference })
+      const response = await fetch(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        redirect: 'error', signal: AbortSignal.timeout(8_000),
+        body: JSON.stringify({ operation_id: operation.id, invoice_ref: operation.invoice_ref,
+          beneficiary_email: operation.beneficiary_email, amount_cents: operation.amount_cents }),
+      })
+      if (response.status === 400) {
+        const refusal = await response.json()
+        if (refusal?.errors?.[0]?.code === 22001 || refusal?.errors?.[0]?.code === '22001') {
+          const state = await admin.rpc('refuse_shop_compensation', { p_reservation_id: operation.id })
+          if (state.error) throw state.error
+          return sendError(res, 'BUSINESS_RULE', 'La boutique a refusé la facture ou le bénéficiaire. Aucun code créé.', requestId)
+        }
+      }
+      if (!response.ok) throw new Error('Émission non confirmée')
+      const result = voucher.parse(await response.json())
+      const confirmed = await admin.rpc('confirm_shop_compensation', {
+        p_reservation_id: operation.id, p_external_reference: result.code,
+      })
+      if (confirmed.error) throw confirmed.error
+      return res.status(200).json({ code: result.code })
+    } catch {
+      return sendError(res, 'DEPENDENCY_DOWN', 'Émission non confirmée. Rechargez la fiche puis reprenez la même demande.', requestId)
+    }
+  })
+}

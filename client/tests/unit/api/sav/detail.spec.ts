@@ -11,12 +11,14 @@ const db = vi.hoisted(() => ({
   audit: [] as Array<Record<string, unknown>>,
   settings: [] as Array<Record<string, unknown>>,
   creditNote: null as Record<string, unknown> | null,
+  compensationReadError: false,
   rateLimitAllowed: true,
   // Story 8.5 — supplier claims for supplierClaim badge (AC #3, DN-2=A)
   supplierClaims: [] as Array<{ id: number; generated_at: string; total_importe_cents: number }>,
 }))
 
 function resetDb(): void {
+  db.compensationReadError = false
   db.savRow = null
   db.comments = []
   db.audit = []
@@ -100,7 +102,14 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       }
       return {}
     },
-    rpc: (fn: string) => {
+    rpc: (fn: string, args: { p_sav_id?: number }) => {
+      if (fn === 'get_shop_compensation' && args.p_sav_id === 1) {
+        if (db.compensationReadError) throw new Error('fixture: unavailable')
+        return Promise.resolve({
+          data: { mode: 'shop_code', status: 'confirmed', amount_cents: 1990, external_reference: 'TEST-A' },
+          error: null,
+        })
+      }
       if (fn === 'increment_rate_limit') {
         return Promise.resolve({
           data: [{ allowed: db.rateLimitAllowed, retry_after: 1 }],
@@ -252,10 +261,20 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
       }
     }
     expect(body.data.sav).toMatchObject({ invoiceSource: 'prestashop', invoiceRef: '#IN000735' })
+    expect(body.data.sav).toMatchObject({
+      compensation: { mode: 'shop_code', status: 'confirmed', amountCents: 1990, externalReference: 'TEST-A' },
+    })
     expect(body.data.sav.reference).toBe('SAV-2026-00001')
     expect(body.data.sav.member?.firstName).toBe('Jean')
     expect(body.data.comments).toHaveLength(1)
     expect(body.data.auditTrail[0]?.actorSystem).toBe('webhook-capture')
+    db.compensationReadError = true
+    const degraded = mockRes()
+    await handler(req(['1']), degraded)
+    expect(degraded.statusCode).toBe(200)
+    expect(degraded.jsonBody).toMatchObject({ data: { sav: {
+      reference: 'SAV-2026-00001', compensation: { status: 'unavailable' },
+    } } })
   })
 
   it('retourne les montants enregistrés sur le bon, remise et TVA comprises', async () => {

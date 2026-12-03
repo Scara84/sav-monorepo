@@ -1,6 +1,7 @@
 import { withRateLimit } from '../middleware/with-rate-limit'
 import { ensureRequestId } from '../request-id'
 import { sendError } from '../errors'
+import { shopCodeConnector } from '../shop-compensation/connector'
 import { logger } from '../logger'
 import { supabaseAdmin } from '../clients/supabase-admin'
 import {
@@ -360,6 +361,24 @@ function buildCoreHandler(savId: number): ApiHandler {
         })
       }
 
+      const sav = projectSav(savResult.value.data as unknown as Record<string, unknown>)
+      if (sav.invoiceSource === 'prestashop') {
+        sav.shopCodeAvailable = Boolean(shopCodeConnector())
+        try {
+          const { data, error } = await admin.rpc('get_shop_compensation', { p_sav_id: savId })
+          if (error) throw error
+          sav.compensation = data && {
+            mode: data.mode,
+            amountCents: data.amount_cents,
+            status: data.status,
+            externalReference: data.external_reference,
+          }
+        } catch {
+          sav.compensation = { status: 'unavailable' }
+          logger.warn('sav.detail.shop_compensation_unavailable', { requestId, savId })
+        }
+      }
+
       const durationMs = Date.now() - startedAt
       logger.info('sav.detail.success', {
         requestId,
@@ -381,7 +400,7 @@ function buildCoreHandler(savId: number): ApiHandler {
 
       res.status(200).json({
         data: {
-          sav: projectSav(savResult.value.data as unknown as Record<string, unknown>),
+          sav,
           comments,
           auditTrail,
           settingsSnapshot,

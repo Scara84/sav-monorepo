@@ -175,6 +175,11 @@ jobs:
             psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f "$f"
           done
 
+      - name: Verify concurrent shop reservations on a disposable cluster
+        run: |
+          sudo apt-get install -y postgresql postgresql-contrib
+          PATH="$(pg_config --bindir):$PATH" python3 client/supabase/tests/rpc/shop_compensation_concurrency.py
+
       - name: Run security tests
         env:
           PGPASSWORD: postgres
