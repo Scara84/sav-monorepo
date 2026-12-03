@@ -205,6 +205,23 @@ describe('SavDetailView — édition inline lignes (Story 3.6b)', () => {
     expect(w.find('[data-testid="save-line-100"]').exists()).toBe(true)
   })
 
+  it('complète uniquement la TVA manquante de la facture boutique', async () => {
+    const payload = buildPayload({ lines: [line({ vatRateBpSnapshot: null })] })
+    const ctrl = makeFetchController({
+      ...payload, data: { ...payload.data, sav: { ...payload.data.sav, invoiceSource: 'prestashop' } },
+    })
+    const w = await mountDetail()
+    await flushPromises()
+    await w.get('#edit-line-100').trigger('click')
+    const rate = w.get('#edit-invoice-vat-100')
+    await rate.setValue('5,501')
+    await w.get('[data-testid="save-line-100"]').trigger('click')
+    expect(ctrl.calls.some(call => call.method === 'PATCH')).toBe(false)
+    await rate.setValue('5,5')
+    await w.get('[data-testid="save-line-100"]').trigger('click')
+    expect(ctrl.calls.find(call => call.method === 'PATCH')?.body).toEqual({ vatRateBpSnapshot: 550, version: 1 })
+  })
+
   it('TC-02 : Enter sur input → PATCH déclenché avec patch diff', async () => {
     const ctrl = makeFetchController(buildPayload({ lines: [line({ id: 100, qtyRequested: 10 })] }))
     ctrl.onceFor((url, m) => m === 'PATCH' && url.includes('/api/sav/1/lines/100'), {

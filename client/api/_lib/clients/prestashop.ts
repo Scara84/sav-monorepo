@@ -12,6 +12,7 @@ const price = z
   .transform(Number)
   .nullish()
   .or(z.literal('').transform(() => undefined))
+const tax = z.object({ id, rate: price })
 const detail = z.object({
   id,
   id_order: id,
@@ -21,6 +22,8 @@ const detail = z.object({
   product_quantity: id,
   unit_price_tax_incl: price,
   total_price_tax_incl: price,
+  total_price_tax_excl: price,
+  associations: z.object({ taxes: z.array(z.object({ id })).optional() }).optional(),
 })
 
 class ShopIdentityReadError extends Error {}
@@ -56,7 +59,7 @@ export function createShopReader(
     const url = new URL(base)
     url.pathname = base.pathname.replace(/\/$/, '') + '/' + resource
     url.searchParams.set('output_format', 'JSON')
-    url.searchParams.set('display', '[' + Object.keys(fields.shape).join(',') + ']')
+    url.searchParams.set('display', '[' + Object.keys(fields.shape).map(field => field === 'associations' ? 'taxes[id]' : field).join(',') + ']')
     for (const [field, value] of Object.entries(filters))
       url.searchParams.set('filter[' + field + ']', '[' + value + ']')
     try {
@@ -66,6 +69,10 @@ export function createShopReader(
         signal,
         headers: { Authorization: 'Basic ' + Buffer.from(key + ':').toString('base64') },
       })
+      if (resource === 'taxes' && [401, 403].includes(response.status)) {
+        logger.warn('prestashop.tax.read.denied', { resource })
+        return []
+      }
       if (!response.ok) throw new Error('Lecture boutique impossible (' + response.status + ').')
       const data = await response.json()
       // Le webservice JSON encode une collection vide par [].
@@ -117,6 +124,31 @@ export async function readShopInvoice(
     lines.some((line) => line.id_order_invoice !== bill.id || line.id_order !== bill.id_order)
   )
     return null
+  // Seule une taxe unique dont le taux concorde avec les montants facturés
+  // peut être figée. Une taxe composée ou modifiée reste à vérifier sur la facture.
+  const rates = new Map<number, number>()
+  const taxIds = new Set(lines.flatMap(line => {
+    const taxes = line.associations?.taxes
+    return taxes?.length === 1 ? [taxes[0]!.id] : []
+  }))
+  for (const taxId of taxIds) {
+    const rows = await read('taxes', tax, { id: taxId }, signal)
+    const row = rows[0]
+    if (rows.length === 1 && row?.id === taxId && row.rate != null && row.rate <= 100) {
+      const bp = Math.round(row.rate * 100)
+      if (bp / 100 === row.rate) rates.set(taxId, bp)
+    }
+  }
+  function invoiceVat(line: typeof lines[number]) {
+    const taxes = line.associations?.taxes
+    const bp = taxes?.length === 1 ? rates.get(taxes[0]!.id) : undefined
+    const ht = line.total_price_tax_excl
+    const ttc = line.total_price_tax_incl
+    if (bp === undefined || ht == null || ttc == null || ht <= 0) return {}
+    const factor = 1 + bp / 10000
+    // Les deux totaux peuvent avoir été arrondis indépendamment au centime.
+    return Math.abs(ht * factor - ttc) <= 0.005 * (1 + factor) + 1e-8 ? { vatRateBp: bp } : {}
+  }
   return {
     invoice_number: reference,
     customer: { emails: [customers[0]!.email] },
@@ -125,6 +157,7 @@ export async function readShopInvoice(
       code: line.product_reference?.trim() || '',
       label: line.product_name,
       quantity: line.product_quantity,
+      ...invoiceVat(line),
       ...(line.unit_price_tax_incl != null
         ? { unit_price_tax_incl: line.unit_price_tax_incl }
         : {}),

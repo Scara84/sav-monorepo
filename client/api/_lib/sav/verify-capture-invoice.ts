@@ -27,6 +27,7 @@ export async function verifyCaptureInvoice(
     const cents = lineUnitTtcCents(line)
     items.push({
       ...(cents !== null ? { unitPriceTtcCents: cents } : {}),
+      ...(line.vatRateBp != null ? { vatRateBp: line.vatRateBp } : {}),
       invoiceLineId: line.id,
       productCode: line.code.trim(),
       productName: line.label,

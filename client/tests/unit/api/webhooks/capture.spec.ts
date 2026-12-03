@@ -119,7 +119,7 @@ const bill = {
   invoice_number: '#FA000735',
   customer: { emails: ['shop@example.com'] },
   line_items: [
-    { id: '18', code: 'A101', label: 'Avocat', quantity: 3, unit_price_tax_incl: 19.9, total_price_tax_incl: 59.7 },
+    { id: '18', code: 'A101', label: 'Avocat', quantity: 3, vatRateBp: 550, unit_price_tax_incl: 19.9, total_price_tax_incl: 59.7 },
     { id: '23', code: 'A101', label: 'Avocat mûr', quantity: 2, unit_price_tax_incl: 0, total_price_tax_incl: 0 },
   ],
 }
@@ -133,7 +133,7 @@ async function submitShop(ref: string, ids: string[], source?: string) {
       invoice: { ref, source, specialMention: 'groupe' },
       items: ids.map(id => ({
         invoiceLineId: id, productCode: 'inventé', productName: 'inventé',
-        qtyRequested: 250, unit: 'g', qtyInvoiced: 200, unitPriceTtcCents: 500,
+        qtyRequested: 250, unit: 'g', vatRateBp: 2000, qtyInvoiced: 200, unitPriceTtcCents: 500,
       })),
       files: fixturePayload.files,
       metadata: { invoice_ref: 'inventée' },
@@ -219,7 +219,7 @@ describe('POST /api/webhooks/capture', () => {
       items: [
         { invoiceLineId: '23', productCode: 'A101', productName: 'Avocat mûr', qtyInvoiced: 2, unitPriceTtcCents: 0,
           unitInvoiced: 'piece', qtyRequested: 0.25, unit: 'kg' },
-        { invoiceLineId: '18', productCode: 'A101', productName: 'Avocat', qtyInvoiced: 3, unitPriceTtcCents: 1990,
+        { invoiceLineId: '18', productCode: 'A101', productName: 'Avocat', qtyInvoiced: 3, vatRateBp: 550, unitPriceTtcCents: 1990,
           unitInvoiced: 'piece', qtyRequested: 0.25, unit: 'kg' },
       ],
     })

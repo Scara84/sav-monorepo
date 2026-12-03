@@ -126,6 +126,6 @@ node scripts/security/check-xlsx-version.mjs
 
 Configurer côté serveur `PRESTASHOP_API_URL` avec l’URL HTTPS du webservice
 (chemin `/api`) et `PRESTASHOP_API_KEY` avec une clé autorisant uniquement
-GET sur `order_invoices`, `orders`, `customers` et `order_details`.
+GET sur `order_invoices`, `orders`, `customers`, `order_details` et `taxes`. La TVA utilise la taxe associée à la ligne et ses totaux HT/TTC. Si le taux reste indéterminé, le gestionnaire peut le compléter sur justificatif.
 HTTP est accepté uniquement sur 127.0.0.1 ou [::1] en développement ou test
 local (`NODE_ENV=development` ou `test`). Les redirections sont refusées.

@@ -9,6 +9,9 @@ DECLARE
   shop_sav bigint;
   grouped_sav bigint;
   shop_first boolean;
+  operator_id bigint;
+  line_key bigint;
+  rev bigint;
 BEGIN
   INSERT INTO groups(code, name) VALUES ('TEST-SOURCE', 'Test circuits') RETURNING id INTO group_key;
   INSERT INTO members(email, last_name, pennylane_customer_id)
@@ -58,6 +61,24 @@ BEGIN
     PERFORM capture_sav_from_webhook(jsonb_set(shop, '{invoice,ref}', '" #fa000735 "'));
     RAISE EXCEPTION 'Une référence boutique mal formée a été acceptée';
   EXCEPTION WHEN invalid_parameter_value THEN NULL;
+  END;
+  INSERT INTO operators(azure_oid, email, display_name, role)
+    VALUES (gen_random_uuid(), 'vat-recipe@example.test', 'TVA boutique', 'sav-operator')
+    RETURNING id INTO operator_id;
+  SELECT version INTO rev FROM sav WHERE id = shop_sav;
+  PERFORM transition_sav_status(shop_sav, 'in_progress', rev::int, operator_id);
+  SELECT version INTO rev FROM sav WHERE id = shop_sav;
+  SELECT id INTO STRICT line_key FROM sav_lines WHERE sav_id = shop_sav;
+  PERFORM update_sav_line(shop_sav, line_key,
+    '{"vatRateBpSnapshot":550,"qtyArbitrated":1,"unitArbitrated":"piece"}', rev, operator_id);
+  ASSERT EXISTS (SELECT FROM sav_lines WHERE id = line_key AND validation_status = 'ok'
+    AND vat_rate_bp_snapshot = 550 AND credit_amount_cents IS NOT NULL);
+  SELECT version INTO rev FROM sav WHERE id = shop_sav;
+  BEGIN
+    PERFORM update_sav_line(shop_sav, line_key, '{"vatRateBpSnapshot":2000}', rev, operator_id);
+    RAISE EXCEPTION 'Une TVA déjà renseignée a été modifiée';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM NOT LIKE 'SNAPSHOT_IMMUTABLE%' THEN RAISE; END IF;
   END;
   ASSERT EXISTS (SELECT FROM members WHERE email = 'collision-source@example.test'
     AND pennylane_customer_id = 'collision-test-id');

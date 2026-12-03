@@ -146,6 +146,36 @@ describe('capture de recette sur disque', () => {
 })
 
 describe('lecteur commun des factures boutique', () => {
+  it.each([
+    ['5.500', '37.73', '39.80', 550],
+    ['20', '37.73', '39.80', undefined],
+    ['0', '37.73', '37.73', 0],
+    ['5.500', '0', '0', undefined],
+    ['forbidden', '37.73', '39.80', undefined],
+  ])('vérifie la taxe associée %s sur les totaux %s / %s', async (rate, ht, ttc, expected) => {
+    const { readShopInvoice } = await import('../../api/_lib/clients/prestashop')
+    const { get } = setup()
+    const baseGet = get.getMockImplementation()!
+    get.mockImplementation(async (input, options) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/taxes')) {
+        expect(url.searchParams.get('filter[id]')).toBe('[4]')
+        if (rate === 'forbidden') return new Response(null, { status: 403 })
+        return Response.json({ taxes: [{ id: '4', rate }] })
+      }
+      const result = await baseGet(input, options)
+      if (!url.pathname.endsWith('/order_details')) return result
+      expect(url.searchParams.get('display')).toContain('taxes[id]')
+      const data = await result.json()
+      Object.assign(data.order_details[0], { associations: { taxes: [{ id: '4' }] },
+        total_price_tax_excl: ht, total_price_tax_incl: ttc })
+      return Response.json(data)
+    })
+    const reader = shopReader('http://127.0.0.1/api', 'local-test', get)
+    const result = await readShopInvoice(reader, '#FA000042', 'test@example.invalid')
+    expect(result?.line_items[0]?.vatRateBp).toBe(expected)
+  })
+
   it('isole les factures d’une commande pour les deux préfixes imprimés', async () => {
     const { readShopInvoice } = await import('../../api/_lib/clients/prestashop')
     const line = {

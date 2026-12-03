@@ -195,6 +195,7 @@ const editDraft = reactive<
       unitRequested: string
       qtyArbitrated: string | number
       unitArbitrated: string
+      invoiceVatPercent: string | number
       priceEdited: boolean
       unitPriceEuros: string | number
       creditCoefficient: string | number
@@ -219,6 +220,7 @@ function beginEditLine(l: SavDetailLine): void {
     unitRequested: l.unitRequested,
     qtyArbitrated: l.qtyArbitrated ?? '',
     unitArbitrated: l.unitArbitrated ?? l.unitInvoiced ?? '',
+    invoiceVatPercent: '',
     priceEdited: false,
     // V1.9-B.2 — pre-fill PU TTC arbitré : override ?? facture (DN-4 pattern étendu)
     unitPriceEuros: (() => {
@@ -287,6 +289,16 @@ async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
     return
   }
   const patch: Record<string, unknown> = {}
+  if (sav.value?.invoiceSource === 'prestashop' && l.vatRateBpSnapshot === null && !isEmptyDraftField(draft.invoiceVatPercent)) {
+    const rate = parseLocaleNumber(draft.invoiceVatPercent)
+    const bp = Math.round(rate * 100)
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100 || bp / 100 !== rate) {
+      lineError.value = { id: l.id, message: 'Saisissez un taux de TVA de 0 à 100 %, avec deux décimales maximum.' }
+      focusLineControl(l.id, 'edit-invoice-vat')
+      return
+    }
+    patch['vatRateBpSnapshot'] = bp
+  }
   const qtyReq = parseLocaleNumber(draft.qtyRequested)
   if (Number.isFinite(qtyReq) && qtyReq !== l.qtyRequested) patch['qtyRequested'] = qtyReq
   if (draft.unitRequested && draft.unitRequested !== l.unitRequested)
@@ -940,6 +952,7 @@ const STATUS_LABEL: Record<string, string> = {
 const VALIDATION_COLOR: Record<string, string> = {
   ok: 'validation-ok',
   warning: 'validation-warn',
+  to_calculate: 'validation-warning',
   error: 'validation-err',
   // V1.9-B — DN-1 Option A : nouveau statut orange (arbitrage opérateur requis)
   awaiting_arbitration: 'validation-warning',
@@ -1768,8 +1781,17 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   ]"
                   :title="l.validationMessage ?? ''"
                 >
-                  {{ l.validationStatus }}
+                  {{ l.validationStatus === 'to_calculate' ? 'À calculer' : l.validationStatus }}
                 </span>
+                <template v-if="sav.invoiceSource === 'prestashop' && l.vatRateBpSnapshot === null">
+                  <label v-if="lineEdit.editingLineId.value === l.id && editDraft[l.id]">
+                    TVA sur la facture (%)
+                    <input :id="`edit-invoice-vat-${l.id}`" v-model="editDraft[l.id]!.invoiceVatPercent"
+                      type="text" inputmode="decimal" class="cell-input"
+                      @keydown.enter.prevent="saveEditLine(l, $event)" />
+                  </label>
+                  <small v-else>TVA de la facture à renseigner.</small>
+                </template>
               </td>
               <!-- Actions -->
               <td class="actions-cell">
