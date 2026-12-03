@@ -53,6 +53,7 @@ function makeSavPayload(
     version: number
     lines: unknown[]
     creditNote: unknown
+    invoiceSource: string
     creditNoteDegraded: boolean
   }> = {}
 ): unknown {
@@ -65,6 +66,7 @@ function makeSavPayload(
         version: overrides.version ?? 2,
         groupId: null,
         invoiceRef: 'FAC-1',
+        invoiceSource: overrides.invoiceSource ?? null,
         invoiceFdpCents: 0,
         totalAmountCents: 1500,
         tags: [],
@@ -179,6 +181,56 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     expect(patchBodies[0]?.['status']).toBe('in_progress')
   })
 
+  it('présente les deux compensations boutique indisponibles sans commande comptable', async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(200, String(input).includes('/api/auth/me')
+        ? ME_RESPONSE
+        : makeSavPayload({ status: 'in_progress', invoiceSource: 'prestashop' })))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    await router.isReady()
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Code de réduction indisponible')
+    expect(wrapper.text()).toContain('Remboursement indisponible')
+    expect(wrapper.find('[data-testid="sav-emit-credit-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sav-validate-btn"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Aperçu de la compensation')
+    expect(wrapper.find('[data-testid="sav-emit-dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('permet de valider un dossier boutique historique avec PDF et lignes arbitrées', async () => {
+    const payload = makeSavPayload({
+      status: 'in_progress',
+      invoiceSource: 'prestashop',
+      lines: [{ id: 1, position: 1, validationStatus: 'ok', creditAmountCents: 200,
+        qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+        unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }],
+      creditNote: { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
+        issuedAt: '2026-04-01T10:00:00.000Z', totalTtcCents: 200, pdfWebUrl: '/test/avoir.pdf' },
+    })
+    const patchBodies: unknown[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/status') && init?.method === 'PATCH') {
+        patchBodies.push(JSON.parse(String(init.body)))
+        return jsonResponse(200, { data: { savId: 1, status: 'validated', version: 3 } })
+      }
+      return jsonResponse(200, String(input).includes('/api/auth/me') ? ME_RESPONSE : payload)
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    await router.isReady()
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    const validate = wrapper.get('[data-testid="sav-validate-btn"]')
+    expect(validate.attributes('disabled')).toBeUndefined()
+    await validate.trigger('click')
+    await flushPromises()
+    expect(patchBodies).toEqual([expect.objectContaining({ status: 'validated' })])
+    wrapper.unmount()
+  })
+
   it('W-03 validated + sans creditNote → boutons "Émettre l\'avoir" + "Clôturer" visibles', async () => {
     const lines = [
       {
@@ -205,7 +257,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
-      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines }))
+      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines, invoiceSource: 'pennylane' }))
     })
     ;(globalThis as unknown as { fetch: unknown }).fetch = fetchMock
 
@@ -340,7 +392,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
           },
         })
       }
-      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines }))
+      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines, invoiceSource: 'pennylane' }))
     })
     ;(globalThis as unknown as { fetch: unknown }).fetch = fetchMock
 
@@ -371,6 +423,42 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
 
     expect(postBodies).toHaveLength(1)
     expect(postBodies[0]?.['bon_type']).toBe('VIREMENT BANCAIRE')
+  })
+
+  it('ferme la confirmation et actualise la fiche après un refus de numérotation boutique', async () => {
+    let attempts = 0
+    const lines = [{ id: 1, position: 1, validationStatus: 'ok', creditAmountCents: 200,
+      qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+      unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }]
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
+      if (String(input).endsWith('/credit-notes') && init?.method === 'POST') {
+        attempts++
+        return jsonResponse(422, { error: { details: { code: 'SHOP_CREDIT_NOTE_UNAVAILABLE' } } })
+      }
+      return jsonResponse(200, makeSavPayload({
+        status: 'in_progress', lines, invoiceSource: attempts ? 'prestashop' : 'pennylane',
+      }))
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    await router.isReady()
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    const open = wrapper.get('[data-testid="sav-emit-credit-btn"]')
+    await open.trigger('click')
+    const confirm = wrapper.get('[data-testid="sav-emit-confirm"]')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Code de réduction indisponible')
+    expect(wrapper.find('[data-testid="sav-emit-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sav-emit-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sav-emit-credit-btn"]').exists()).toBe(false)
+    await open.trigger('click')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(attempts).toBe(1)
+    wrapper.unmount()
   })
 
   it('W-07 émission 409 ALREADY_ISSUED → modale fermée + refresh + toast', async () => {

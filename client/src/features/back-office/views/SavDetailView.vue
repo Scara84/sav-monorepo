@@ -158,6 +158,7 @@ function scrollToFirstBlocking(event: Event): void {
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
+const isShopInvoice = computed(() => sav.value?.invoiceSource === 'prestashop')
 const showPreview = computed(
   () => sav.value?.status === 'in_progress' || sav.value?.status === 'validated'
 )
@@ -437,7 +438,9 @@ const {
   retryable: identityRetryable, retry: retryIdentity,
 } = useCurrentUser()
 const isOperator = computed(() => currentUser.value?.type === 'operator')
-const showValidateButton = computed(() => isOperator.value && allowsTransition('validated'))
+const showValidateButton = computed(() =>
+  isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value)) && allowsTransition('validated')
+)
 const validating = ref(false)
 
 // Story V1.13 AC#8 (D-1=a, D-5) — gate « Valider » :
@@ -616,6 +619,7 @@ async function cancelSav(): Promise<void> {
 const showEmitCreditButton = computed<boolean>(
   () =>
     isOperator.value &&
+    !isShopInvoice.value &&
     (sav.value?.status === 'validated' || sav.value?.status === 'in_progress') &&
     !creditNote.value &&
     !creditNoteDegraded.value
@@ -691,6 +695,11 @@ async function submitEmit(): Promise<void> {
       } | null
       if (emitDialogSavId.value !== dossierId) return
       const detailsCode = body?.error?.details?.code
+      if (detailsCode === 'SHOP_CREDIT_NOTE_UNAVAILABLE') {
+        emitDialogSavId.value = null
+        await refresh()
+        return
+      }
       if (detailsCode === 'CREDIT_NOTE_ALREADY_ISSUED') {
         // CR F-4 : refresh d'abord (pour exposer l'avoir existant côté UI),
         // puis fermer la modale et afficher le toast — l'opérateur voit la
@@ -764,7 +773,7 @@ const creditNotePdfPhase = computed<'ready' | 'pending' | 'failed'>(() =>
 )
 
 const accountingInstruction = computed(() => {
-  if (!isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
+  if (isShopInvoice.value || !isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier si un avoir a déjà été émis.'
   if (creditNote.value && !hasCreditNotePdf.value) {
     const number = creditNote.value.numberFormatted
@@ -1481,7 +1490,12 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <dt>Lignes validées HT</dt>
             <dd>{{ sav.totalAmountCents == null ? 'Indisponible' : formatEur(sav.totalAmountCents) }}</dd>
           </div>
-          <div>
+          <div v-if="isShopInvoice">
+            <dt>Compensation boutique</dt>
+            <dd>Code de réduction indisponible</dd>
+            <dd>Remboursement indisponible</dd>
+          </div>
+          <div v-else>
             <dt>Avoir</dt>
             <dd v-if="creditNoteDegraded">Information indisponible</dd>
             <dd v-else-if="creditNote"><a href="#credit-note-title">{{ creditNote.numberFormatted }} · {{ formatEur(creditNote.totalTtcCents) }} TTC</a></dd>
@@ -2034,7 +2048,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
            fermer (cohérent contract `aria-modal=true`). Le clic sur la modale
            elle-même ne propage pas (`@click.stop`). -->
       <div
-        v-if="emitDialogSavId === savId && isOperator"
+        v-if="emitDialogSavId === savId && showEmitCreditButton"
         ref="emitDialog"
         class="modal-backdrop"
         role="dialog"
@@ -2112,7 +2126,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
         aria-labelledby="preview-title"
         data-testid="sav-preview-credit-note"
       >
-        <h2 id="preview-title">Aperçu avoir</h2>
+        <h2 id="preview-title">{{ isShopInvoice ? 'Aperçu de la compensation' : 'Aperçu avoir' }}</h2>
         <div
           v-if="preview.anyLineBlocking.value"
           class="preview-blocking"
@@ -2120,7 +2134,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           aria-live="polite"
           data-testid="sav-preview-blocking"
         >
-          {{ preview.blockingCount.value }} ligne(s) bloquante(s) — aucun avoir ne peut être émis
+          {{ preview.blockingCount.value }} ligne(s) bloquante(s)<template v-if="!isShopInvoice"> — aucun avoir ne peut être émis</template>
           <a
             v-if="firstBlockingLineId !== null"
             :href="`#sav-line-${firstBlockingLineId}`"

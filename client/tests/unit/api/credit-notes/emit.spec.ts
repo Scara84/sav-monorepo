@@ -41,9 +41,15 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
     from: (table: string) => {
       if (table === 'sav') {
         return {
-          select: () => ({
+          select: (columns: string) => ({
             eq: () => ({
-              maybeSingle: () => Promise.resolve({ data: db.sav, error: db.savError }),
+              maybeSingle: () => {
+                const row = db.sav && { ...db.sav }
+                if (row && !columns.split(',').some(column => column.trim() === 'invoice_source')) {
+                  delete row.invoice_source
+                }
+                return Promise.resolve({ data: row, error: db.savError })
+              },
             }),
           }),
         }
@@ -137,6 +143,7 @@ function makeSav(overrides: Partial<Record<string, unknown>> = {}): Record<strin
   return {
     id: 1,
     status: 'in_progress',
+    invoice_source: null,
     member_id: 10,
     group_id: 7,
     member: { id: 10, is_group_manager: false, group_id: 7 },
@@ -207,8 +214,41 @@ beforeEach(() => {
 })
 
 describe('POST /api/sav/:id/credit-notes (Story 4.4)', () => {
+  it.each(['AVOIR', 'VIREMENT BANCAIRE', 'PAYPAL'])('refuse %s pour une facture boutique avant attribution du numéro', async (bon_type) => {
+    db.sav = makeSav({ invoice_source: 'prestashop' })
+    db.lines = [makeLineOk(1, 10000)]
+    const res = mockRes()
+    await handler(emitReq(1, { bon_type }), res)
+    expect(res.statusCode).toBe(422)
+    expect(res.jsonBody).toMatchObject({ error: { details: { code: 'SHOP_CREDIT_NOTE_UNAVAILABLE' } } })
+    expect(db.capturedRpcArgs).toBeNull()
+    expect(db.pdfEnqueueCalls).toEqual([])
+  })
+
+  it('refuse la facture boutique même si un avoir historique existe déjà', async () => {
+    db.sav = makeSav({ invoice_source: 'prestashop' })
+    db.existingCreditNote = makeInsertedRow()
+    const res = mockRes()
+    await handler(emitReq(1, { bon_type: 'AVOIR' }), res)
+    expect(res.statusCode).toBe(422)
+    expect(res.jsonBody).toMatchObject({ error: { details: { code: 'SHOP_CREDIT_NOTE_UNAVAILABLE' } } })
+    expect(db.capturedRpcArgs).toBeNull()
+    expect(db.pdfEnqueueCalls).toEqual([])
+  })
+
+  it('relaie le refus si la source a changé entre la lecture et la numérotation', async () => {
+    db.sav = makeSav({ invoice_source: 'pennylane' })
+    db.lines = [makeLineOk(1, 10000)]
+    db.rpcError = { code: 'P0001', message: 'SHOP_CREDIT_NOTE_UNAVAILABLE' }
+    const res = mockRes()
+    await handler(emitReq(1, { bon_type: 'AVOIR' }), res)
+    expect(res.statusCode).toBe(422)
+    expect(res.jsonBody).toMatchObject({ error: { details: { code: 'SHOP_CREDIT_NOTE_UNAVAILABLE' } } })
+    expect(db.pdfEnqueueCalls).toEqual([])
+  })
+
   it('T01 happy path AVOIR → 200 + number_formatted + pdf_status pending', async () => {
-    db.sav = makeSav()
+    db.sav = makeSav({ invoice_source: 'pennylane' })
     db.lines = [makeLineOk(1, 10000), makeLineOk(2, 5000)]
     db.rpcData = makeInsertedRow({ number: 1, number_formatted: 'AV-2026-00001' })
     const res = mockRes()
