@@ -70,11 +70,13 @@ export interface SavDetailFile {
 }
 
 export interface SavDetailSav {
+  stripeRefundAvailable?: boolean
   shopCodeAvailable?: boolean
   compensation?: {
+    reservationId: string
     mode: 'shop_code' | 'stripe_refund'
     amountCents: number
-    status: 'reserved' | 'confirmed' | 'refused'
+    status: 'reserved' | 'pending' | 'needs_action' | 'confirmed' | 'refused' | 'failed'
     externalReference: string | null
   } | { status: 'unavailable' } | null
   id: number

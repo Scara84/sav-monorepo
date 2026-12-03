@@ -8,7 +8,7 @@ class Savvouchers extends Module
     public function __construct()
     {
         $this->name = 'savvouchers';
-        $this->version = '1.1.0';
+        $this->version = '1.2.0';
         $this->author = 'SAV';
         $this->tab = 'pricing_promotion';
         $this->ps_versions_compliancy = ['min' => '8.2.0', 'max' => '8.2.99'];
@@ -48,10 +48,15 @@ class Savvouchers extends Module
     public function hookAddWebserviceResources()
     {
         require_once __DIR__ . '/classes/WebserviceSpecificManagementSavVouchers.php';
+        require_once __DIR__ . '/classes/WebserviceSpecificManagementSavOriginalPayments.php';
         return ['sav_vouchers' => [
             'description' => 'Émettre un code de compensation SAV',
             'specific_management' => true,
             'forbidden_method' => ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'],
+        ], 'sav_original_payments' => [
+            'description' => 'Lire le paiement Stripe de la facture',
+            'specific_management' => true,
+            'forbidden_method' => ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
         ]];
     }
 }

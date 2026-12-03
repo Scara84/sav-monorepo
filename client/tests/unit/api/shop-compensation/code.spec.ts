@@ -47,6 +47,17 @@ describe('émission du code pour un dossier arbitré', () => {
     expect(post).not.toHaveBeenCalled()
   })
 
+  it('transmet la confirmation du nouvel essai et conserve un refus déjà connu sans émettre', async () => {
+    rpc.mockResolvedValue({ data: { ...op, status: 'refused' } })
+    const post = vi.fn()
+    vi.stubGlobal('fetch', post)
+    expect((await issue({ amountCents: 1990, expectedPreviousReservationId: op.id })).statusCode).toBe(422)
+    expect(rpc).toHaveBeenCalledWith('reserve_shop_compensation', expect.objectContaining({
+      p_expected_previous_reservation_id: op.id, p_mode: 'shop_code',
+    }))
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it('libère la réservation uniquement sur refus durable du prestataire', async () => {
     rpc.mockImplementation(async name => ({ data: name === 'reserve_shop_compensation' ? op : { status: 'refused' } }))
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ errors: [{ code: 22001 }] }, { status: 400 })))

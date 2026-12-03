@@ -109,6 +109,10 @@ $ownerEmail = 'beneficiary@example.test';
 $otherEmail = 'different@example.test';
 $stateFile = '/tmp/native_cart_state.json';
 $step = $argv[1];
+if ($step === 'original-payment') {
+    require __DIR__ . '/native_original_payment.php';
+    exit;
+}
 
 if ($step === 'issue') {
     foreach (['PS_MAIL_METHOD' => Mail::METHOD_DISABLE, 'PS_GUEST_CHECKOUT_ENABLED' => 1,
@@ -132,6 +136,23 @@ if ($step === 'issue') {
         'beneficiary_email' => $ownerEmail, 'amount_cents' => 1990];
     $issued = issueRequest($key->key, $body, 200);
     verify(!empty($issued['code']) && $issued === issueRequest($key->key, $body, 200), 'Idempotent issuance');
+    $forged = $body;
+    $forged['operation_id'] = 'c63a5702-a612-4d08-9eb3-4fefa4795be4';
+    $forged['invoice_ref'] = sprintf('#FA%06d', $number);
+    $en = Language::getIdByIso('en');
+    $fr = Language::getIdByIso('fr');
+    verify(Configuration::updateValue('PS_INVOICE_PREFIX', [$en => '#IN', $fr => '#FR']), 'Change printable French prefix');
+    $countRules = static function () {
+        return (int) Db::getInstance()->getValue('SELECT COUNT(*) FROM ' . _DB_PREFIX_ . 'cart_rule', false);
+    };
+    $before = $countRules();
+    verify((int) issueRequest($key->key, $forged, 400)['errors'][0]['code'] === 22001,
+        'Refuse an unprinted prefix even for the correct invoice number and email');
+    verify(Configuration::updateValue('PS_INVOICE_PREFIX', [$en => '#IN', $fr => '#FA']), 'Restore native French prefix');
+    verify((int) issueRequest($key->key, $forged, 400)['errors'][0]['code'] === 22001 && $countRules() === $before,
+        'No voucher created on refusal or replay');
+    $forged['operation_id'] = 'c63a5702-a612-4d08-9eb3-4fefa4795be5';
+    verify(!empty(issueRequest($key->key, $forged, 200)['code']), 'Real French invoice on a fresh operation');
     $changed = $body;
     $changed['amount_cents']++;
     verify((int) issueRequest($key->key, $changed, 400)['errors'][0]['code'] === 409, 'Conflicting replay');

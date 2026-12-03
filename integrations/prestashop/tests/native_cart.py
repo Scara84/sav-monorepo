@@ -81,7 +81,8 @@ def exercise(directory, cleanup):
     docker("exec", shop, "chown", "-R", "www-data:www-data", "/var/www/html/modules/savvouchers")
     docker("exec", "-u", "www-data", shop, "php", "bin/console", "prestashop:module", "install", "savvouchers")
     docker("cp", str(HERE / "native_cart_fixture.php"), f"{shop}:/tmp/native_cart_fixture.php")
-    for step in ["issue", "wrong", "consume", "wrong-residual", "residual", "spent"]:
+    docker("cp", str(HERE / "native_original_payment.php"), f"{shop}:/tmp/native_original_payment.php")
+    for step in ["issue", "wrong", "consume", "wrong-residual", "residual", "spent", "original-payment"]:
         result = docker("exec", "-u", "www-data", shop, "php", "-d", "zend.exception_ignore_args=1",
                         "/tmp/native_cart_fixture.php", step, check=False)
         if result.returncode:

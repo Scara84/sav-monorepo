@@ -106,7 +106,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       if (fn === 'get_shop_compensation' && args.p_sav_id === 1) {
         if (db.compensationReadError) throw new Error('fixture: unavailable')
         return Promise.resolve({
-          data: { mode: 'shop_code', status: 'confirmed', amount_cents: 1990, external_reference: 'TEST-A' },
+          data: { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'shop_code', status: 'confirmed', amount_cents: 1990, external_reference: 'TEST-A' },
           error: null,
         })
       }
@@ -262,7 +262,7 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     }
     expect(body.data.sav).toMatchObject({ invoiceSource: 'prestashop', invoiceRef: '#IN000735' })
     expect(body.data.sav).toMatchObject({
-      compensation: { mode: 'shop_code', status: 'confirmed', amountCents: 1990, externalReference: 'TEST-A' },
+      compensation: { reservationId: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'shop_code', status: 'confirmed', amountCents: 1990, externalReference: 'TEST-A' },
     })
     expect(body.data.sav.reference).toBe('SAV-2026-00001')
     expect(body.data.sav.member?.firstName).toBe('Jean')

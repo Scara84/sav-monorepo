@@ -6,7 +6,9 @@ import { ensureRequestId } from '../request-id'
 import type { ApiHandler } from '../types'
 import { shopCodeConnector } from './connector'
 
-const requestBody = z.object({ amountCents: z.number().int().positive().safe() }).strict()
+const requestBody = z.object({
+  amountCents: z.number().int().positive().safe(), expectedPreviousReservationId: z.string().uuid().optional(),
+}).strict()
 const voucher = z.object({ code: z.string().regex(/^SAV-[A-F0-9]{24}$/) })
 
 export function shopCodeHandler(savId: number): ApiHandler {
@@ -28,17 +30,19 @@ export function shopCodeHandler(savId: number): ApiHandler {
       const reservation = await admin.rpc('reserve_shop_compensation', {
         p_sav_id: savId, p_mode: 'shop_code', p_amount_cents: input.data.amountCents,
         p_actor_operator_id: actor.sub,
+        ...(input.data.expectedPreviousReservationId && { p_expected_previous_reservation_id: input.data.expectedPreviousReservationId }),
       })
       if (reservation.error) {
         const error = reservation.error.message
         if (error === 'SHOP_COMPENSATION_FORBIDDEN') return sendError(res, 'FORBIDDEN', 'Action réservée au gestionnaire assigné ou à un administrateur.', requestId)
-        if (error === 'SHOP_COMPENSATION_CONFLICT') return sendError(res, 'CONFLICT', 'Une autre compensation est déjà réservée.', requestId)
+        if (error === 'SHOP_COMPENSATION_CONFLICT') return sendError(res, 'CONFLICT', 'Le suivi de la compensation a changé. Rechargez la fiche avant de confirmer.', requestId)
         if (['SHOP_COMPENSATION_SOURCE','SHOP_COMPENSATION_INELIGIBLE','SHOP_COMPENSATION_LINES_INVALID','SHOP_COMPENSATION_AMOUNT_MISMATCH'].includes(error)) {
           return sendError(res, 'BUSINESS_RULE', 'Le dossier ou le montant ne permet plus cette compensation.', requestId)
         }
         throw reservation.error
       }
       const operation = reservation.data
+      if (operation.status === 'refused') return sendError(res, 'BUSINESS_RULE', 'La boutique a refusé cette émission. Aucun code créé.', requestId)
       if (operation.status === 'confirmed') return res.status(200).json({ code: operation.external_reference })
       const response = await fetch(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },

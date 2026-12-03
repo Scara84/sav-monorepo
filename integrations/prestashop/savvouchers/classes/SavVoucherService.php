@@ -3,6 +3,8 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+require_once __DIR__ . '/SavPrintedInvoice.php';
+
 class SavVoucherRefusal extends RuntimeException {}
 
 final class SavVoucherService
@@ -57,7 +59,7 @@ final class SavVoucherService
             }
             if (!$row['issuance_refused'] && $row['root_code'] === null) {
                 $number = (int) substr($body['invoice_ref'], 3);
-                $matches = $db->executeS('SELECT o.id_customer,c.email,c.is_guest,o.id_currency,cu.iso_code
+                $matches = $db->executeS('SELECT i.id_order_invoice,o.id_order,o.id_lang,o.id_customer,c.email,c.is_guest,o.id_currency,cu.iso_code
                     FROM `' . _DB_PREFIX_ . 'order_invoice` i
                     JOIN `' . _DB_PREFIX_ . 'orders` o ON o.id_order=i.id_order
                     JOIN `' . _DB_PREFIX_ . 'customer` c ON c.id_customer=o.id_customer
@@ -67,7 +69,8 @@ final class SavVoucherService
                     throw new RuntimeException('Lecture facture indisponible.');
                 }
                 if (count($matches) !== 1 || strtolower(trim($matches[0]['email'])) !== $body['beneficiary_email']
-                    || $matches[0]['iso_code'] !== 'EUR') {
+                    || $matches[0]['iso_code'] !== 'EUR'
+                    || !SavPrintedInvoice::matches($matches[0], $shop, $body['invoice_ref'])) {
                     self::write($db, "UPDATE `$table` SET issuance_refused=1 WHERE operation_id='$op'");
                     $row['issuance_refused'] = 1;
                 } else {

@@ -46,6 +46,10 @@
     { "source": "/api/sav/:id/comments", "destination": "/api/sav?op=comments&id=:id" },
     { "source": "/api/sav/:id/duplicate", "destination": "/api/sav?op=duplicate&id=:id" },
     {
+      "source": "/api/sav/:id/stripe-refund",
+      "destination": "/api/sav?op=stripe-refund&id=:id"
+    },
+    {
       "source": "/api/sav/:id/shop-code",
       "destination": "/api/sav?op=shop-code&id=:id"
     },

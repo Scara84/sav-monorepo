@@ -159,7 +159,7 @@ function scrollToFirstBlocking(event: Event): void {
 }
 
 const isShopInvoice = computed(() => sav.value?.invoiceSource === 'prestashop')
-const compensationLocksLines = computed(() => ['reserved', 'confirmed'].includes(sav.value?.compensation?.status ?? ''))
+const compensationLocksLines = computed(() => ['reserved', 'pending', 'confirmed'].includes(sav.value?.compensation?.status ?? ''))
 const showPreview = computed(
   () => sav.value?.status === 'in_progress' || sav.value?.status === 'validated'
 )
@@ -439,40 +439,61 @@ const {
   retryable: identityRetryable, retry: retryIdentity,
 } = useCurrentUser()
 const isOperator = computed(() => currentUser.value?.type === 'operator')
-const sendingShopCode = ref(false)
+type ShopMode = 'shop_code' | 'stripe_refund'
+const submittingCompensation = ref(false)
 const mayChooseCompensation = computed(() => isOperator.value && (
   currentUser.value?.role === 'admin' || (currentUser.value?.role === 'sav-operator' && currentUser.value.sub === sav.value?.assignedTo)
 ))
-const shopCodeAmount = computed(() => {
-  const compensation = sav.value?.compensation
-  return compensation?.status === 'reserved' ? compensation.amountCents : preview.totalTtcCents.value
-})
-const canIssueShopCode = computed(() => {
+function maySubmitCompensation(mode: ShopMode): boolean {
   const dossier = sav.value
-  if (!dossier?.shopCodeAvailable || !isShopInvoice.value || !mayChooseCompensation.value) return false
-  if (dossier.compensation && dossier.compensation.status !== 'refused') return dossier.compensation.status === 'reserved' && dossier.compensation.mode === 'shop_code'
+  if (!dossier || !isShopInvoice.value || !mayChooseCompensation.value) return false
+  if (!(mode === 'shop_code' ? dossier.shopCodeAvailable : dossier.stripeRefundAvailable)) return false
+  const operation = dossier.compensation
+  if (operation && operation.status !== 'refused' && operation.status !== 'failed') {
+    return (operation.status === 'reserved' || operation.status === 'pending' || operation.status === 'needs_action') && operation.mode === mode
+  }
+  if (operation && !operation.reservationId) return false
   return ['in_progress', 'validated'].includes(dossier.status) && canValidate.value &&
-    !preview.anyLineBlocking.value && shopCodeAmount.value > 0 && !creditNote.value && !creditNoteDegraded.value
-})
-async function issueShopCode(): Promise<void> {
+    !preview.anyLineBlocking.value && preview.totalTtcCents.value > 0 && !creditNote.value && !creditNoteDegraded.value
+}
+const canIssueShopCode = computed(() => maySubmitCompensation('shop_code'))
+const canRefund = computed(() => maySubmitCompensation('stripe_refund'))
+const compensationLabels = {
+  reserved: 'Montant réservé', pending: 'Remboursement en attente chez Stripe',
+  needs_action: 'Intervention requise. Consultez le remboursement dans Stripe en mode test avec sa référence.',
+  confirmed: 'Compensation confirmée', refused: 'Compensation refusée', failed: 'Échec du remboursement Stripe',
+}
+async function submitCompensation(mode: ShopMode): Promise<void> {
   const id = sav.value?.id
-  if (!id || sendingShopCode.value || !canIssueShopCode.value) return
-  const amountCents = shopCodeAmount.value
-  if (!window.confirm(`Confirmer le code boutique de ${formatEur(amountCents)} TTC pour ce dossier ?`)) return
-  sendingShopCode.value = true
+  if (!id || submittingCompensation.value || !maySubmitCompensation(mode)) return
+  const current = sav.value?.compensation
+  const tracking = current?.status === 'pending' || current?.status === 'needs_action'
+  const resume = current?.status === 'reserved' || tracking
+  const retryId = current?.status === 'refused' || current?.status === 'failed' ? current.reservationId : undefined
+  const amountCents = resume ? current.amountCents : preview.totalTtcCents.value
+  const isCode = mode === 'shop_code'
+  const label = isCode ? 'le code boutique' : 'le remboursement Stripe'
+  const prompt = retryId
+    ? `La tentative précédente a échoué. Confirmer une nouvelle tentative pour ${label} de ${formatEur(amountCents)} TTC ?`
+    : `Confirmer ${label} de ${formatEur(amountCents)} TTC pour ce dossier ?`
+  if (!tracking && !window.confirm(prompt)) return
+  submittingCompensation.value = true
   try {
-    const response = await fetch(`/api/sav/${id}/shop-code`, {
+    const endpoint = isCode ? 'shop-code' : 'stripe-refund'
+    const response = await fetch(`/api/sav/${id}/${endpoint}`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ amountCents }), signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({ amountCents, expectedPreviousReservationId: retryId }), signal: AbortSignal.timeout(25_000),
     })
-    if (savId.value !== id) return
     const result = await response.json()
-    toastMessage.value = response.ok ? 'Code boutique disponible sur la fiche.' : result.error?.message ?? 'Émission non confirmée.'
+    if (savId.value !== id) return
+    toastMessage.value = response.ok
+      ? (isCode ? 'Code boutique disponible sur la fiche.' : 'Suivi du remboursement actualisé.')
+      : result.error?.message ?? 'Compensation non confirmée.'
   } catch {
     if (savId.value === id) toastMessage.value = 'Réponse interrompue. Vérifiez le suivi avant de reprendre.'
   } finally {
     if (savId.value === id) await refresh()
-    sendingShopCode.value = false
+    submittingCompensation.value = false
   }
 }
 const showValidateButton = computed(() =>
@@ -628,8 +649,8 @@ function isTransitioning(s: SavStatus): boolean {
 // Boutons header — lisibilité Vue.
 const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
-const showCloseButton = computed(() => sav.value?.compensation?.status !== 'reserved' && allowsTransition('closed'))
-const showCancelButton = computed(() => sav.value?.compensation?.status !== 'reserved' && allowsTransition('cancelled'))
+const showCloseButton = computed(() => !['reserved', 'pending'].includes(sav.value?.compensation?.status ?? '') && allowsTransition('closed'))
+const showCancelButton = computed(() => !['reserved', 'pending'].includes(sav.value?.compensation?.status ?? '') && allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
   await transitionStatus('received')
@@ -1532,15 +1553,20 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <dd v-if="sav.compensation?.status === 'unavailable'">Suivi de la compensation indisponible</dd>
             <template v-else-if="sav.compensation">
               <dd>{{ sav.compensation.mode === 'shop_code' ? 'Code de réduction' : 'Remboursement Stripe' }} · {{ formatEur(sav.compensation.amountCents) }} TTC</dd>
-              <dd>{{ sav.compensation.status === 'confirmed' ? 'Compensation confirmée' : sav.compensation.status === 'refused' ? 'Compensation refusée' : 'Montant réservé' }}</dd>
+              <dd>{{ compensationLabels[sav.compensation.status] }}</dd>
               <dd v-if="sav.compensation.externalReference">Référence {{ sav.compensation.externalReference }}</dd>
             </template>
             <template v-else>
               <dd v-if="!canIssueShopCode">Code de réduction indisponible</dd>
-              <dd>Remboursement indisponible</dd>
+              <dd v-if="!canRefund">Remboursement indisponible</dd>
             </template>
+            <dd v-if="canRefund">
+              <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('stripe_refund')">
+                {{ (sav.compensation?.status === 'pending' || sav.compensation?.status === 'needs_action') ? 'Actualiser le remboursement' : sav.compensation?.status === 'reserved' ? 'Reprendre le remboursement' : 'Rembourser sur Stripe' }}
+              </button>
+            </dd>
             <dd v-if="canIssueShopCode">
-              <button type="button" class="workflow-btn" :disabled="sendingShopCode" @click="issueShopCode">
+              <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('shop_code')">
                 {{ sav.compensation?.status === 'reserved' ? 'Reprendre l’émission du code' : 'Émettre un code boutique' }}
               </button>
             </dd>

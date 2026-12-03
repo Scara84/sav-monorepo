@@ -37,16 +37,38 @@ def run_suite(directory):
             if result.returncode:
                 raise RuntimeError(result.stderr)
         run(*psql, "-f", HERE / "shop_compensation.test.sql")
+        run(*psql, "-f", HERE / "shop_stripe_refund.test.sql")
         for first, second in [("shop_code", "stripe_refund"), ("stripe_refund", "shop_code"),
                               ("shop_code", "shop_code"), ("shop_code", "edit_line"),
                               ("shop_code", "change_source"), ("shop_code", "deactivate"),
                               ("shop_code", "unassign"), ("shop_code", "close"),
-                              ("confirm", "refuse"), ("refuse", "confirm")]:
+                              ("confirm", "refuse"), ("refuse", "confirm"),
+                              ("dispatch", "predispatch_refusal"), ("predispatch_refusal", "dispatch"),
+                              ("observation", "certified_refusal"), ("certified_refusal", "observation"),
+                              ("retry_after", "retry_after")]:
             dossier = run(*psql, "-f", HERE / "_shop_compensation_fixture.sql",
                           "-c", "SELECT pg_temp.shop_fixture()", capture_output=True).stdout.strip()
             actor = sql(f"SELECT assigned_to FROM sav WHERE id={dossier}")
             reserve_first = f"SET ROLE service_role; SELECT reserve_shop_compensation({dossier}, '{first}', 19, {actor})->>'id'"
-            if first in ("confirm", "refuse"):
+            if first == "retry_after":
+                previous = sql(f"SELECT reserve_shop_compensation({dossier}, 'stripe_refund', 19, {actor})->>'id'")
+                sql(f"SELECT refuse_unattempted_shop_stripe_refund('{previous}')")
+                holder_sql = (f"SET ROLE service_role; SELECT reserve_shop_compensation({dossier}, "
+                              f"'stripe_refund', 19, {actor}, '{previous}')->>'id'")
+                waiter_sql = holder_sql
+            elif first in ("dispatch", "predispatch_refusal", "observation", "certified_refusal"):
+                operation = sql(f"SELECT reserve_shop_compensation({dossier}, 'stripe_refund', 19, {actor})->>'id'")
+                if first in ("observation", "certified_refusal"):
+                    sql(f"SELECT start_shop_stripe_refund('{operation}', 'ch_fixture')")
+                actions = {
+                    "observation": f"SELECT observe_shop_stripe_refund('{operation}', 'ch_fixture', 're_fixture', 'pending')->>'id'",
+                    "certified_refusal": f"SELECT refuse_attempted_shop_stripe_refund('{operation}', 'ch_fixture')->>'id'",
+                    "dispatch": f"SELECT start_shop_stripe_refund('{operation}', 'ch_fixture')->>'id'",
+                    "predispatch_refusal": f"SELECT refuse_unattempted_shop_stripe_refund('{operation}')->>'id'",
+                }
+                holder_sql = f"SET ROLE service_role; {actions[first]}"
+                waiter_sql = f"SET ROLE service_role; {actions[second]}"
+            elif first in ("confirm", "refuse"):
                 operation = sql(f"SELECT reserve_shop_compensation({dossier}, 'shop_code', 19, {actor})->>'id'")
                 finalize = {
                     "confirm": f"SELECT confirm_shop_compensation('{operation}', 'TEST-{dossier}')->>'id'",
@@ -92,10 +114,29 @@ def run_suite(directory):
                     else:
                         expected = {"edit_line": "SHOP_COMPENSATION_LINES_LOCKED",
                                     "refuse": "SHOP_COMPENSATION_ALREADY_CONFIRMED",
+                                    "dispatch": "SHOP_STRIPE_TERMINAL",
+                                    "observation": "SHOP_STRIPE_TERMINAL",
+                                    "certified_refusal": "SHOP_STRIPE_REFUND_ALREADY_OBSERVED",
+                                    "predispatch_refusal": "SHOP_STRIPE_ALREADY_ATTEMPTED",
                                     "confirm": "SHOP_COMPENSATION_ALREADY_REFUSED",
                                     "close": "SHOP_COMPENSATION_PENDING",
                                     "change_source": "SHOP_COMPENSATION_IDENTITY_LOCKED"}
                         assert waiter.returncode != 0 and expected.get(second, "SHOP_COMPENSATION_CONFLICT") in error
+            if first == "retry_after":
+                assert reservation_id != previous
+                assert sql(f"SELECT count(*) FROM shop_compensation_private.reservations WHERE sav_id={dossier}") == "2"
+                print("Concurrent intentional retries created one successor for the failed reservation")
+                continue
+            if first in ("observation", "certified_refusal"):
+                expected_status = "pending" if first == "observation" else "refused"
+                assert sql(f"SELECT get_shop_compensation({dossier})->>'status'") == expected_status
+                print(f"{first} + {second}: recorded outcome protected against contradictory evidence")
+                continue
+            if first in ("dispatch", "predispatch_refusal"):
+                expected_status = "reserved" if first == "dispatch" else "refused"
+                assert sql(f"SELECT get_shop_compensation({dossier})->>'status'") == expected_status
+                print(f"{first} + {second}: dispatch and pre-dispatch refusal are mutually exclusive")
+                continue
             if first in ("confirm", "refuse"):
                 expected_status = "confirmed" if first == "confirm" else "refused"
                 assert sql(f"SELECT get_shop_compensation({dossier})->>'status'") == expected_status
@@ -108,7 +149,12 @@ def run_suite(directory):
                 retry = f"SET ROLE service_role; SELECT get_shop_compensation({dossier})"
             assert sql(retry + "->>'id'") == reservation_id
             ref = f"TEST-{dossier}"
-            sql(f"SET ROLE service_role; SELECT confirm_shop_compensation('{reservation_id}', '{ref}')")
+            if first == "stripe_refund":
+                ref = f"re_{dossier}"
+                sql(f"SET ROLE service_role; SELECT start_shop_stripe_refund('{reservation_id}', 'ch_fixture')")
+                sql(f"SET ROLE service_role; SELECT observe_shop_stripe_refund('{reservation_id}', 'ch_fixture', '{ref}', 'confirmed')")
+            else:
+                sql(f"SET ROLE service_role; SELECT confirm_shop_compensation('{reservation_id}', '{ref}')")
             assert sql(retry + "->>'external_reference'") == ref
             print(f"{first} + {second}: serialization, replay and reference recovery passed")
 
