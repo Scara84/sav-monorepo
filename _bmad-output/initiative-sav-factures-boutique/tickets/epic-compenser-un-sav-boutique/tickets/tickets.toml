@@ -1,0 +1,47 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Orienter la compensation selon la facture"
+description = "Utiliser l’origine enregistrée et protéger les actions côté serveur. Un dossier boutique propose les deux voies, selon les permissions et la disponibilité de chaque action."
+verify = "Sur des dossiers boutique et groupé, vérifier les boutons et les appels serveur. Une tentative directe d’émettre un avoir pour la boutique échoue avant attribution d’un numéro. Le circuit groupé fonctionne."
+covers = ["R1"]
+after = ["1.3"]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Émettre et utiliser un code boutique"
+description = "Créer un code pour le montant retenu et le rendre accessible au client. Conserver sa référence dans le dossier. Établir la réservation commune aux deux modes et réserver le montant avant émission pour empêcher un remboursement concurrent. Préciser les conditions du code avec Antho."
+verify = "Utiliser le code dans un panier de test et vérifier la remise. Après double clic ou perte de réponse, retrouver le même code et le même montant."
+covers = ["R2", "R4"]
+after = [1]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Rembourser le paiement Stripe d’origine"
+description = "Relier la commande à son paiement Stripe, contrôler le montant disponible et suivre le remboursement dans le dossier. Traiter un paiement absent ou ambigu. Réutiliser la réservation commune de 2.2. Respecter les montants déjà réservés ou compensés, y compris par un code."
+verify = "En mode test, vérifier le paiement et le montant remboursé. Refuser un montant supérieur au solde. Rejouer après interruption et vérifier un seul remboursement."
+covers = ["R3", "R4"]
+after = [2]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Vérifier les deux circuits de bout en bout"
+description = "Recetter les deux modes sur des dossiers distincts. Vérifier le suivi du montant, du mode et du résultat, ainsi que l’exclusion du double règlement entre modes."
+verify = "Rejouer les cas de code déjà émis, remboursement refusé, deux choix simultanés et réponse perdue. Contrôler les références côté fournisseur et dans le dossier, puis le parcours groupé. Vérifier la version déployée après accord."
+covers = ["R1", "R2", "R3", "R4"]
+after = [2, 3]
+hitl = true
+risk = "high"
+refine = true
