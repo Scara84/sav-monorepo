@@ -1,0 +1,7 @@
+[[epic]]
+id = 1
+slug = "epic-sav-facture-boutique"
+title = "Déclarer un SAV depuis une facture boutique"
+description = "Le client retrouve ses produits facturés et sa demande arrive dans le SAV commun."
+covers = ["R1", "R2", "R3", "R4"]
+after = []

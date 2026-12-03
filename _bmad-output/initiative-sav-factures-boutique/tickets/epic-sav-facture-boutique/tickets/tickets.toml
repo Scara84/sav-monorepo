@@ -1,0 +1,32 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Prouver le parcours sur une facture locale"
+description = "Antho autorise l’accès local si une connexion est nécessaire. Configurer la lecture seule et comparer une facture témoin à la réponse API. Suivre un article du formulaire au dossier de test dans un environnement isolé et consigner le format et les champs utiles aux stories suivantes."
+verify = "Comparer numéro, article et quantité à la facture locale, retrouver cet article dans le dossier de test et répéter avec une adresse différente pour vérifier que rien ne s’affiche."
+covers = ["R1", "R2", "R3", "R4"]
+after = []
+hitl = true
+risk = "medium"
+
+[[entry]]
+id = 2
+type = "story"
+title = "Retrouver les produits dans le formulaire commun"
+description = "Appliquer les formats et champs confirmés en 1.1. Router côté serveur les références Pennylane et boutique, vérifier l’adresse et limiter les lignes à la facture sélectionnée et transmettre la sélection à la soumission."
+verify = "Essayer F-…, #FA… et #IN… ; contrôler la source appelée et les quantités. Avec deux factures sur une commande, seule la facture saisie apparaît. Référence inconnue, format invalide ou mauvais e-mail ne révèlent aucun produit."
+covers = ["R1", "R2", "R3"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "Retrouver le dossier dans le SAV avec la bonne facture"
+description = "Utiliser les lignes sélectionnées en 1.2 et conserver leur source, référence et quantités dans le dossier. Séparer les identifiants boutique et Pennylane et préserver le rattachement des dossiers existants."
+verify = "Déposer une demande par circuit avec la même adresse. Dans le back-office, retrouver les deux dossiers avec leurs factures et articles respectifs, puis vérifier que la demande boutique n’a pas attribué de client ou groupe Pennylane par erreur. À la recette finale, après autorisation de mise en service par Antho, vérifier les préfixes et droits de lecture effectifs et répéter le contrôle intégré sur la version déployée."
+covers = ["R4"]
+after = [2]
+hitl = true
+risk = "medium"
