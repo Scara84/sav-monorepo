@@ -154,7 +154,9 @@ describe('lecteur commun des factures boutique', () => {
       id_order_invoice: '7',
       product_reference: 'A1',
       product_name: 'Pommes',
-      product_quantity: '3',
+      product_quantity: '2',
+      unit_price_tax_incl: '19.900000',
+      total_price_tax_incl: '39.800000',
     }
     const data: Record<string, Record<string, string>[]> = {
       order_invoices: [
@@ -181,7 +183,7 @@ describe('lecteur commun des factures boutique', () => {
     for (const ref of ['#FA000042', '#IN000042']) {
       const result = await readShopInvoice(read, ref, 'test@example.invalid')
       expect(result?.invoice_number).toBe(ref)
-      expect(result?.line_items).toEqual([{ id: '52', code: 'A1', label: 'Pommes', quantity: 3 }])
+      expect(result?.line_items).toEqual([{ id: '52', code: 'A1', label: 'Pommes', quantity: 2, unit_price_tax_incl: 19.9, total_price_tax_incl: 39.8 }])
       const url = new URL(String(get.mock.calls.at(-1)![0]))
       expect(url.searchParams.get('filter[id_order]')).toBe('[19]')
       expect(url.searchParams.get('filter[id_order_invoice]')).toBe('[7]')

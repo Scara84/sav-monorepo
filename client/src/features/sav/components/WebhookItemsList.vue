@@ -58,15 +58,15 @@
           </div>
           <div>
             <dt>Unité</dt>
-            <dd>{{ formatValue('unit', item.unit) }}</dd>
+            <dd>{{ facture?.source === 'prestashop' ? 'pièce' : formatValue('unit', item.unit) }}</dd>
           </div>
           <div>
-            <dt>Prix unitaire</dt>
+            <dt>Prix unitaire TTC</dt>
             <dd>{{ unitPrice(item) }}</dd>
           </div>
           <div>
-            <dt>Prix total</dt>
-            <dd>{{ formatValue('amount', item.amount) }}</dd>
+            <dt>Prix total TTC</dt>
+            <dd>{{ formatValue('amount', lineTotalTtc(item)) }}</dd>
           </div>
         </dl>
 
@@ -447,6 +447,7 @@ import { claimUnits, useSavForms } from '../composables/useSavForms.js'
 import { useImageUpload } from '../composables/useImageUpload.js'
 import { useApiClient } from '../composables/useApiClient.js'
 import { buildSavHtmlTable } from '../lib/buildSavHtmlTable.js'
+import { lineUnitTtcCents, lineTotalTtc } from '../../../../shared/invoice-line-prices'
 import { buildCaptureItemPrices } from '../lib/buildCaptureItemPrices.js'
 import { extractProductCode } from '../lib/extractProductCode.js'
 
@@ -560,8 +561,7 @@ export default {
       return focusField('signal', index)
     }
     const unitPrice = (item) => {
-      if (String(item.unit_amount ?? item.amount ?? '').trim() === '') return '—'
-      const cents = buildCaptureItemPrices(item).unitPriceTtcCents
+      const cents = lineUnitTtcCents(item, props.facture?.source)
       return cents == null ? '—' : formatValue('amount', cents / 100)
     }
     const getSpecialMention = () =>
@@ -806,7 +806,7 @@ export default {
           // buildCaptureItemPrices extracts the 5 price fields from the Pennylane line
           // already in component state. See lib/buildCaptureItemPrices.js for the full
           // mapping rationale (unit_amount → unitPriceTtcCents, vat_rate → vatRateBp, etc.)
-          Object.assign(item, buildCaptureItemPrices(factureItem))
+          Object.assign(item, buildCaptureItemPrices(factureItem, props.facture?.source))
 
           return item
         })
@@ -868,6 +868,7 @@ export default {
       getSavForm,
       formatValue,
       unitPrice,
+      lineTotalTtc,
       getFilledForms,
       removeLine,
       reasons: { abime: 'Abîmé', manquant: 'Manquant', autre: 'Autre' },

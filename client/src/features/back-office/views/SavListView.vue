@@ -517,7 +517,10 @@ async function runExport(format: ExportFormat): Promise<void> {
             </td>
             <td>{{ fullName(row.member) }}</td>
             <td>{{ row.invoiceSpecialMention?.trim() || '—' }}</td>
-            <td>{{ row.invoiceRef || '—' }}</td>
+            <td>
+              {{ row.invoiceRef || '—' }}
+              <small v-if="row.invoiceSource">{{ row.invoiceSource === 'prestashop' ? 'Boutique' : 'Commande groupée' }}</small>
+            </td>
             <td>{{ formatDate(row.receivedAt) }}</td>
             <td>{{ row.assignee?.displayName ?? '—' }}</td>
             <td>{{ formatEur(row.totalAmountCents) }}</td>

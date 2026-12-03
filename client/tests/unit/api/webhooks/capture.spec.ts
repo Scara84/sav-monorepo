@@ -112,6 +112,36 @@ import {
   SAV_SUBMIT_TOKEN_TTL_SEC,
 } from '../../../../api/_lib/self-service/submit-token-handler'
 
+vi.mock('../../../../api/_lib/clients/prestashop', () => ({ findShopInvoice: vi.fn() }))
+import { findShopInvoice } from '../../../../api/_lib/clients/prestashop'
+
+const bill = {
+  invoice_number: '#FA000735',
+  customer: { emails: ['shop@example.com'] },
+  line_items: [
+    { id: '18', code: 'A101', label: 'Avocat', quantity: 3, unit_price_tax_incl: 19.9, total_price_tax_incl: 59.7 },
+    { id: '23', code: 'A101', label: 'Avocat mûr', quantity: 2, unit_price_tax_incl: 0, total_price_tax_incl: 0 },
+  ],
+}
+
+async function submitShop(ref: string, ids: string[], source?: string) {
+  const res = mockRes()
+  await handler(mockReq({
+    method: 'POST', headers: { 'x-capture-token': makeToken() },
+    body: {
+      customer: { email: 'shop@example.com', pennylaneCustomerId: '37', externalCustomerId: '37' },
+      invoice: { ref, source, specialMention: 'groupe' },
+      items: ids.map(id => ({
+        invoiceLineId: id, productCode: 'inventé', productName: 'inventé',
+        qtyRequested: 250, unit: 'g', qtyInvoiced: 200, unitPriceTtcCents: 500,
+      })),
+      files: fixturePayload.files,
+      metadata: { invoice_ref: 'inventée' },
+    },
+  }), res)
+  return res.statusCode
+}
+
 function makeToken(): string {
   const jti = randomUUID()
   const now = Math.floor(Date.now() / 1000)
@@ -120,6 +150,7 @@ function makeToken(): string {
 
 describe('POST /api/webhooks/capture', () => {
   beforeEach(() => {
+    vi.mocked(findShopInvoice).mockResolvedValue(bill)
     db.inboxInserts = []
     db.inboxUpdates = []
     db.auditInserts = []
@@ -175,6 +206,68 @@ describe('POST /api/webhooks/capture', () => {
       action: 'created',
       actor_system: 'webhook-capture',
     })
+  })
+
+  it('identifie la boutique sans source et reconstruit les lignes facturées', async () => {
+    expect(await submitShop(bill.invoice_number, ['23', '18'])).toBe(201)
+    expect(findShopInvoice).toHaveBeenCalledWith(bill.invoice_number, 'shop@example.com', 'capture')
+    expect(db.rpcCalls[0]?.p_payload).toEqual({
+      customer: { email: 'shop@example.com' },
+      invoice: { ref: bill.invoice_number, source: 'prestashop' },
+      files: fixturePayload.files,
+      metadata: {},
+      items: [
+        { invoiceLineId: '23', productCode: 'A101', productName: 'Avocat mûr', qtyInvoiced: 2, unitPriceTtcCents: 0,
+          unitInvoiced: 'piece', qtyRequested: 0.25, unit: 'kg' },
+        { invoiceLineId: '18', productCode: 'A101', productName: 'Avocat', qtyInvoiced: 3, unitPriceTtcCents: 1990,
+          unitInvoiced: 'piece', qtyRequested: 0.25, unit: 'kg' },
+      ],
+    })
+  })
+
+  it.each([' #fa000735 ', '#IN00073', '#FA 000735', 'IN000735'])('refuse la référence boutique mal formée %s', async (ref) => {
+    expect(await submitShop(ref, ['18'])).toBe(400)
+    expect(db.rpcCalls).toHaveLength(0)
+    expect(findShopInvoice).not.toHaveBeenCalled()
+  })
+
+  it('conserve uniquement l’identifiant de ligne en l’absence de code catalogue', async () => {
+    vi.mocked(findShopInvoice).mockResolvedValueOnce({
+      ...bill, line_items: [{ ...bill.line_items[0]!, code: '' }],
+    })
+    expect(await submitShop(bill.invoice_number, ['18'])).toBe(201)
+    expect(db.rpcCalls[0]?.p_payload).toMatchObject({
+      items: [{ productCode: '', invoiceLineId: '18' }],
+    })
+  })
+
+  it('renvoie 503 sans créer de dossier si la lecture du client boutique échoue', async () => {
+    const actual = await vi.importActual<typeof import('../../../../api/_lib/clients/prestashop')>(
+      '../../../../api/_lib/clients/prestashop'
+    )
+    vi.mocked(findShopInvoice).mockImplementationOnce(actual.findShopInvoice)
+    vi.stubEnv('PRESTASHOP_API_URL', 'http://127.0.0.1/api')
+    vi.stubEnv('PRESTASHOP_API_KEY', 'local-test')
+    const get = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ order_invoices: [{ id: 1, number: 735, id_order: 2 }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ orders: [{ id: 2, id_customer: 3 }] })))
+      .mockResolvedValueOnce(new Response('', { status: 503 }))
+    try {
+      expect(await submitShop(bill.invoice_number, ['18'])).toBe(503)
+      expect(db.rpcCalls).toHaveLength(0)
+    } finally {
+      get.mockRestore()
+    }
+  })
+
+  it.each([
+    ['#IN000735', ['18'], 'pennylane'],
+    ['F-2026-735', ['18'], 'prestashop'],
+    ['#FA000735', ['18', '99'], 'prestashop'],
+    ['#FA000735', ['18', '18'], 'prestashop'],
+  ] as const)('refuse la sélection incohérente %s %s %s', async (ref, ids, source) => {
+    expect(await submitShop(ref, [...ids], source)).toBe(400)
+    expect(db.rpcCalls).toHaveLength(0)
   })
 
   it('401 quand aucun header auth (NO_AUTH_HEADER)', async () => {

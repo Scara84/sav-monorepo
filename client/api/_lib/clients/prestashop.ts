@@ -6,14 +6,24 @@ const id = z.coerce.number().int().positive().safe()
 const invoice = z.object({ id, number: id, id_order: id })
 const order = z.object({ id, id_customer: id })
 const customer = z.object({ id, email: z.string().email() })
+// Le webservice fournit les décimales sous forme de chaînes. Une valeur vide reste inconnue.
+const price = z
+  .union([z.number().nonnegative(), z.string().regex(/^\d+(?:\.\d+)?$/)])
+  .transform(Number)
+  .nullish()
+  .or(z.literal('').transform(() => undefined))
 const detail = z.object({
   id,
   id_order: id,
   id_order_invoice: id,
-  product_reference: z.string(),
+  product_reference: z.string().nullish(),
   product_name: z.string().min(1),
   product_quantity: id,
+  unit_price_tax_incl: price,
+  total_price_tax_incl: price,
 })
+
+class ShopIdentityReadError extends Error {}
 
 export function createShopReader(
   apiUrl: string,
@@ -66,7 +76,7 @@ export function createShopReader(
         resource,
         reason: signal.aborted ? 'timeout' : 'read_failed',
       })
-      if (resource === 'orders' || resource === 'customers') return []
+      if (resource === 'orders' || resource === 'customers') throw new ShopIdentityReadError()
       throw error
     }
   }
@@ -112,19 +122,30 @@ export async function readShopInvoice(
     customer: { emails: [customers[0]!.email] },
     line_items: lines.map((line) => ({
       id: String(line.id),
-      code: line.product_reference,
+      code: line.product_reference?.trim() || '',
       label: line.product_name,
       quantity: line.product_quantity,
+      ...(line.unit_price_tax_incl != null
+        ? { unit_price_tax_incl: line.unit_price_tax_incl }
+        : {}),
+      ...(line.total_price_tax_incl != null
+        ? { total_price_tax_incl: line.total_price_tax_incl }
+        : {}),
     })),
   }
 }
 
-export function findShopInvoice(reference: string, email: string) {
+export async function findShopInvoice(reference: string, email: string, purpose: 'lookup' | 'capture' = 'lookup') {
   const local = ['development', 'test'].includes(process.env.NODE_ENV || '')
   const read = createShopReader(
     process.env.PRESTASHOP_API_URL || '',
     process.env.PRESTASHOP_API_KEY || '',
     local
   )
-  return readShopInvoice(read, reference, email)
+  try {
+    return await readShopInvoice(read, reference, email)
+  } catch (error) {
+    if (purpose === 'lookup' && error instanceof ShopIdentityReadError) return null
+    throw error
+  }
 }

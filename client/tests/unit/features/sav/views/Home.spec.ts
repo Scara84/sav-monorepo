@@ -13,8 +13,8 @@
  *
  * Tests :
  *   T1 — submit avec numéro invalide → toast error + message regex + pas de navigation
- *   T2 — submit avec backend 404 mocké → toast "Référence facture incorrecte."
- *   T3 — submit avec backend 400 + error.message='foo' → toast 'foo'
+ *   T2 — submit avec backend 404 mocké → toast "Facture ou adresse e-mail incorrecte."
+ *   T3 — submit avec backend 400 → refus neutre
  *   T4 — submit avec backend 429 → toast rate-limit
  *   T5 — submit avec backend 5xx → toast catch-all
  *   T6 — click × → toast disparaît (dismiss manuel)
@@ -162,7 +162,7 @@ describe('Home.vue — H-10 W95 alert → toast inline (AC #2)', () => {
     expect(mockSubmitInvoiceLookupWebhook).not.toHaveBeenCalled()
   })
 
-  it('T2 — submit avec backend 404 → toast "Référence facture incorrecte." (AC #2.1)', async () => {
+  it('T2 — submit avec backend 404 → toast "Facture ou adresse e-mail incorrecte." (AC #2.1)', async () => {
     // RED : alert() à la place du toast
     mockSubmitInvoiceLookupWebhook.mockRejectedValueOnce(makeAxiosError(404))
 
@@ -171,10 +171,10 @@ describe('Home.vue — H-10 W95 alert → toast inline (AC #2)', () => {
 
     const toast = w.find('[role="alert"]')
     expect(toast.exists()).toBe(true)
-    expect(toast.text()).toContain('Référence facture incorrecte.')
+    expect(toast.text()).toContain('Facture ou adresse e-mail incorrecte.')
   })
 
-  it('T3 — submit avec backend 400 + error.message → toast contient ce message (AC #2.1)', async () => {
+  it('T3 — submit avec backend 400 → toast identique au 404 (AC #2.1)', async () => {
     // RED : alert() à la place du toast
     mockSubmitInvoiceLookupWebhook.mockRejectedValueOnce(
       makeAxiosError(400, { error: { message: 'Email incorrect.' } })
@@ -185,7 +185,8 @@ describe('Home.vue — H-10 W95 alert → toast inline (AC #2)', () => {
 
     const toast = w.find('[role="alert"]')
     expect(toast.exists()).toBe(true)
-    expect(toast.text()).toContain('Email incorrect.')
+    expect(toast.text()).toContain('Facture ou adresse e-mail incorrecte.')
+    expect(toast.text()).not.toContain('Email incorrect.')
   })
 
   it('T4 — submit avec backend 429 → toast rate-limit (AC #2.1)', async () => {
@@ -270,7 +271,7 @@ describe('Home.vue — M-1 toast timer hardening (Step 4-bis)', () => {
 
     // Toast msg1 visible
     expect(w.find('[role="alert"]').exists()).toBe(true)
-    expect(w.find('[role="alert"]').text()).toContain('Référence facture incorrecte')
+    expect(w.find('[role="alert"]').text()).toContain('Facture ou adresse e-mail incorrecte')
 
     // Avancer 2000ms (timer1 à 2000ms/5000ms)
     vi.advanceTimersByTime(2000)

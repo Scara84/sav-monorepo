@@ -69,7 +69,7 @@ async function seedScenario(admin: SupabaseClient, suffix: string): Promise<Seed
     .from('members')
     .upsert(
       { email: memberEmail, first_name: 'CNForce', last_name: `Test-${suffix}` },
-      { onConflict: 'email' }
+      { onConflict: 'email,identity_source' }
     )
     .select('id')
     .single()

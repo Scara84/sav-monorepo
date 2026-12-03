@@ -31,15 +31,15 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('rpc-4-0b-m@example.com', 'RPC40b')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('rpc-4-0b-empty@example.com', 'RPC40bEmpty')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('rpc-4-0b-f58@example.com', 'RPC40bF58')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

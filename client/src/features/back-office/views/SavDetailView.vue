@@ -1435,6 +1435,10 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <dt>Facture</dt>
             <dd>{{ sav.invoiceRef || '—' }}</dd>
           </div>
+          <div v-if="sav.invoiceSource">
+            <dt>Origine de la facture</dt>
+            <dd>{{ sav.invoiceSource === 'prestashop' ? 'Boutique' : 'Commande groupée' }}</dd>
+          </div>
           <div>
             <dt>Commande groupe</dt>
             <dd>{{ sav.invoiceSpecialMention || '—' }}</dd>

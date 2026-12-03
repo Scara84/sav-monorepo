@@ -99,6 +99,22 @@ describe('WebhookItemsList.vue', () => {
     })
   })
 
+  it.each([
+    [{ quantity: 2, unit_price_tax_incl: 19.9, total_price_tax_incl: 39.8 }, '19,90', '39,80'],
+    [{ quantity: 2, currency_amount: '23.78', unit_amount: '9.99' }, '11,89', '23,78'],
+    [{ quantity: 2, currency_amount: '2.010', unit_amount: '1.89' }, '1,01', '2,01'],
+    [{ quantity: 3, amount: '56.97', unit_amount: '20.00', vat_rate: 'FR_55' }, '18,99', '56,97'],
+    [{ quantity: 2, unit_amount: '10.99' }, '—', '—'],
+    [{ quantity: 2, currency_amount: '0.00' }, '0,00', '0,00'],
+    [{ quantity: 2, unit_amount: '', amount: null }, '—', '—'],
+  ])('affiche les montants TTC de la facture %#', async (line, unit, total) => {
+    await wrapper.setProps({ facture: { source: 'pennylane' }, items: [{ id: '1', label: 'Article', ...line }] })
+    const facts = wrapper.findAll('dl > div')
+    const value = label => facts.find(fact => fact.get('dt').text() === label).get('dd').text()
+    expect(value('Prix unitaire TTC')).toContain(unit)
+    expect(value('Prix total TTC')).toContain(total)
+  })
+
   it('affiche le bouton de demande SAV pour chaque élément', () => {
     const buttons = wrapper.findAll('button.btn-main')
     expect(buttons.length).toBe(mockItems.length)
@@ -146,7 +162,7 @@ describe('WebhookItemsList.vue', () => {
     const values = valueElements.map((el) => el.text())
     expect(values.some((v) => v.includes('2'))).toBe(true) // Quantité
     expect(values.some((v) => v.includes('pcs'))).toBe(true) // Unité
-    expect(firstItem.findAll('dl > div').find((field) => field.get('dt').text() === 'Prix unitaire').get('dd').text()).toMatch(/42,00/)
+    expect(firstItem.findAll('dl > div').find((field) => field.get('dt').text() === 'Prix unitaire TTC').get('dd').text()).toMatch(/50,00/)
     expect(values.some((v) => v.includes('100'))).toBe(true) // Prix total
   })
 

@@ -27,7 +27,7 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, first_name, last_name)
 VALUES ('v113t-member@example.com', 'Bob', 'V113Trans')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 -- ============================================================
 -- Bloc A — Signature transition_sav_status INCHANGÉE (CREATE OR REPLACE)

@@ -88,22 +88,22 @@ BEGIN
 
   INSERT INTO members (email, last_name, group_id, is_group_manager)
        VALUES ('s65-mgr-a@example.com', 'S65MgrA', v_group_a, true)
-  ON CONFLICT (email) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = true
+  ON CONFLICT (email, identity_source) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = true
   RETURNING id INTO v_mgr_a;
 
   INSERT INTO members (email, last_name, group_id, is_group_manager)
        VALUES ('s65-mem-a1@example.com', 'S65MemA1', v_group_a, false)
-  ON CONFLICT (email) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = false
+  ON CONFLICT (email, identity_source) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = false
   RETURNING id INTO v_mem_a1;
 
   INSERT INTO members (email, last_name, group_id, is_group_manager)
        VALUES ('s65-mgr-b@example.com', 'S65MgrB', v_group_b, true)
-  ON CONFLICT (email) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = true
+  ON CONFLICT (email, identity_source) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = true
   RETURNING id INTO v_mgr_b;
 
   INSERT INTO members (email, last_name, group_id, is_group_manager)
        VALUES ('s65-mem-b2@example.com', 'S65MemB2', v_group_b, false)
-  ON CONFLICT (email) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = false
+  ON CONFLICT (email, identity_source) DO UPDATE SET group_id = EXCLUDED.group_id, is_group_manager = false
   RETURNING id INTO v_mem_b2;
 
   INSERT INTO sav (member_id, group_id, status)

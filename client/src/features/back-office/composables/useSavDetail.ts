@@ -75,6 +75,7 @@ export interface SavDetailSav {
   status: string
   version: number
   groupId: number | null
+  invoiceSource?: 'pennylane' | 'prestashop' | null
   invoiceRef: string
   invoiceSpecialMention: string | null
   invoiceFdpCents: number | null

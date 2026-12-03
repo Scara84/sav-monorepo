@@ -189,7 +189,8 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
       version: 2,
       member_id: 10,
       group_id: null,
-      invoice_ref: 'FAC-1',
+      invoice_ref: '#IN000735',
+      invoice_source: 'prestashop',
       invoice_fdp_cents: 0,
       total_amount_cents: 1500,
       tags: ['urgent'],
@@ -250,6 +251,7 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
         auditTrail: Array<{ action: string; actorSystem: string | null }>
       }
     }
+    expect(body.data.sav).toMatchObject({ invoiceSource: 'prestashop', invoiceRef: '#IN000735' })
     expect(body.data.sav.reference).toBe('SAV-2026-00001')
     expect(body.data.sav.member?.firstName).toBe('Jean')
     expect(body.data.comments).toHaveLength(1)

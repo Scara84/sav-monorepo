@@ -29,7 +29,7 @@ import type { ApiHandler, ApiRequest, ApiResponse } from '../types'
 // la vue d'édition Story 3.6 V2 en aura besoin. Le label « Notes internes »
 // reste dans `format-audit-diff.ts` pour gérer les events d'audit historiques.
 const SAV_SELECT = `
-  id, reference, status, version, member_id, group_id, invoice_ref, invoice_fdp_cents,
+  id, reference, status, version, member_id, group_id, invoice_ref, invoice_source, invoice_fdp_cents,
   total_amount_cents, tags, assigned_to,
   received_at, taken_at, validated_at, closed_at, cancelled_at, created_at, updated_at,
   metadata,
@@ -418,6 +418,7 @@ function projectSav(row: Record<string, unknown>): Record<string, unknown> {
     version: number
     member_id: number
     group_id: number | null
+    invoice_source: string | null
     invoice_ref: string
     invoice_fdp_cents: number | null
     total_amount_cents: number | null
@@ -452,6 +453,7 @@ function projectSav(row: Record<string, unknown>): Record<string, unknown> {
     memberId: r.member_id,
     groupId: r.group_id,
     invoiceRef: r.invoice_ref,
+    invoiceSource: r.invoice_source ?? null,
     invoiceSpecialMention:
       typeof r.metadata?.['invoice_special_mention'] === 'string'
         ? r.metadata['invoice_special_mention']

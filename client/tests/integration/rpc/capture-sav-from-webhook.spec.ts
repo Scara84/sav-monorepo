@@ -240,7 +240,7 @@ describe.skipIf(!HAS_DB)('H15-INT — capture_sav_from_webhook RPC integration (
     const email = `test+${uniqueSuffix}@h15-check.local`
     const { data: memberData, error: memberError } = await admin
       .from('members')
-      .upsert({ email, first_name: 'TestSeed', last_name: 'H15Check' }, { onConflict: 'email' })
+      .upsert({ email, first_name: 'TestSeed', last_name: 'H15Check' }, { onConflict: 'email,identity_source' })
       .select('id')
       .single()
 

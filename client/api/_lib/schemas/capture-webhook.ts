@@ -159,7 +159,7 @@ export const captureWebhookSchema = z.object({
         // Story 4.7 — Capture des prix facture client (extension rétrocompatible)
         // Ces champs sont optionnels : un payload Make pre-4.7 sans ces champs reste valide.
         // La RPC INSERTe NULL pour les colonnes correspondantes si absents.
-        unitPriceTtcCents: z.number().int().nonnegative().optional(), // prix unitaire HT en cents EUR (2500 = 25,00 €)
+        unitPriceTtcCents: z.number().int().nonnegative().optional(), // prix unitaire TTC en cents EUR (2500 = 25,00 €)
         vatRateBp: z.number().int().nonnegative().max(10000).optional(), // taux TVA en basis points (550 = 5,5 %, 2000 = 20 %)
         qtyInvoiced: z.number().nonnegative().optional(), // quantité effectivement facturée (peut différer de qtyRequested)
         invoiceLineId: z.string().max(255).optional(), // identifiant ligne facture Pennylane (traçabilité reconciliation, max 255 — DN-4 locked)

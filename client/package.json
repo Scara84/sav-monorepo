@@ -51,6 +51,7 @@
     "@zip.js/zip.js": "^2.25.0",
     "axios": "^1.16.1",
     "chart.js": "^4.5.1",
+    "decimal.js": "10.5.0",
     "nodemailer": "^9.0.1",
     "p-limit": "^3.1.0",
     "pinia": "^3.0.4",
