@@ -7,6 +7,8 @@ import { mockReq, mockRes } from '../_lib/test-helpers'
  */
 
 const mocks = vi.hoisted(() => ({
+  shop: vi.fn(),
+  penny: vi.fn(),
   rateLimitAllowed: true as boolean,
   retryAfter: 30,
   pennylaneImpl: null as
@@ -33,6 +35,8 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => ({
   __resetSupabaseAdminForTests: () => undefined,
 }))
 
+vi.mock('../../../../api/_lib/clients/prestashop', () => ({ findShopInvoice: mocks.shop }))
+
 vi.mock('../../../../api/_lib/clients/pennylane', async () => {
   const actual = await vi.importActual<typeof import('../../../../api/_lib/clients/pennylane')>(
     '../../../../api/_lib/clients/pennylane'
@@ -40,6 +44,7 @@ vi.mock('../../../../api/_lib/clients/pennylane', async () => {
   return {
     ...actual,
     findInvoiceByNumber: async (n: string) => {
+      mocks.penny(n)
       if (mocks.pennylaneImpl) return mocks.pennylaneImpl()
       return null
     },
@@ -54,6 +59,8 @@ import {
 } from '../../../../api/_lib/clients/pennylane'
 
 beforeEach(() => {
+  mocks.shop.mockReset()
+  mocks.penny.mockClear()
   mocks.rateLimitAllowed = true
   mocks.retryAfter = 30
   mocks.pennylaneImpl = null
@@ -61,6 +68,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
 })
 
@@ -91,26 +100,150 @@ describe('IL-01 happy path', () => {
     )
     expect(res.statusCode).toBe(200)
     const body = res.jsonBody as { invoice: { invoice_number: string } }
-    expect(body.invoice.invoice_number).toBe('F-2025-37039')
+    expect(body.invoice).toMatchObject({
+      invoice_number: 'F-2025-37039',
+      source: 'pennylane',
+      special_mention: '709_25S39_68_20',
+      customer: { id: 1833 },
+    })
+    expect(mocks.shop).not.toHaveBeenCalled()
     expect(res.headers['cache-control']).toBe('no-store')
   })
 })
 
-describe('IL-02 email mismatch → 400', () => {
-  it('400 EMAIL_MISMATCH si email pas dans customer.emails', async () => {
-    mocks.pennylaneImpl = async () => ({
-      invoice_number: 'F-2025-37039',
-      customer: { id: 1, emails: ['someone-else@example.com'] },
-    })
+describe('routage et confidentialité', () => {
+  async function search(invoiceNumber: string) {
     const res = mockRes()
-    await handler(
-      getReq({ op: 'lookup', invoiceNumber: 'F-2025-37039', email: 'user@example.com' }),
-      res
+    await handler(getReq({ op: 'lookup', invoiceNumber, email: 'user@example.com' }), res)
+    return res
+  }
+
+  async function setupRealShop() {
+    const actual = await vi.importActual<typeof import('../../../../api/_lib/clients/prestashop')>(
+      '../../../../api/_lib/clients/prestashop'
     )
-    expect(res.statusCode).toBe(400)
-    const body = res.jsonBody as { error: { code: string } }
-    expect(body.error.code).toBe('VALIDATION_FAILED')
+    mocks.shop.mockImplementation(actual.findShopInvoice)
+    vi.stubEnv('PRESTASHOP_API_URL', 'http://127.0.0.1/api')
+    vi.stubEnv('PRESTASHOP_API_KEY', 'local-test')
+    const get = vi.fn()
+    vi.stubGlobal('fetch', get)
+    return get
+  }
+
+  it('refuse la collection JSON vide de la boutique sans repli', async () => {
+    const get = await setupRealShop()
+    get.mockResolvedValue(new Response('[]'))
+    const res = await search('#FA000042')
+    expect(res.statusCode).toBe(404)
+    expect(get).toHaveBeenCalledOnce()
+    expect(mocks.penny).not.toHaveBeenCalled()
   })
+
+  it('refuse HTTP local en production avant le GET', async () => {
+    const get = await setupRealShop()
+    vi.stubEnv('NODE_ENV', 'production')
+    expect((await search('#FA000042')).statusCode).toBe(503)
+    expect(get).not.toHaveBeenCalled()
+    expect(mocks.penny).not.toHaveBeenCalled()
+  })
+
+  it.each(['orders', 'customers'])(
+    'refuse sans révéler la facture si la lecture de %s échoue',
+    async (failure) => {
+      const get = await setupRealShop()
+      const { logger } = await import('../../../../api/_lib/logger')
+      const warn = vi.spyOn(logger, 'warn')
+      get.mockResolvedValueOnce(
+        new Response(JSON.stringify({ order_invoices: [{ id: 7, id_order: 19, number: 42 }] }))
+      )
+      if (failure === 'customers')
+        get.mockResolvedValueOnce(
+          new Response(JSON.stringify({ orders: [{ id: 19, id_customer: 5 }] }))
+        )
+      get.mockResolvedValueOnce(new Response('', { status: 503 }))
+      const result = await search('#FA000042')
+      expect(result.statusCode).toBe(404)
+      expect(result.jsonBody).toEqual({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Facture ou adresse e-mail incorrecte',
+          requestId: expect.any(String),
+        },
+      })
+      expect(warn).toHaveBeenCalledWith('prestashop.read.failed', {
+        resource: failure,
+        reason: 'read_failed',
+      })
+      expect(new Set(get.mock.calls.map((call) => call[1].signal)).size).toBe(1)
+      expect(mocks.penny).not.toHaveBeenCalled()
+    }
+  )
+
+  it('préserve le statut 500 pour une configuration Pennylane invalide', async () => {
+    mocks.pennylaneImpl = async () => {
+      throw new Error('configuration')
+    }
+    const result = await search('F-2026-1')
+    expect(result.statusCode).toBe(500)
+    expect(mocks.shop).not.toHaveBeenCalled()
+  })
+
+  it.each(['#FA000042', '#IN000042'])('interroge uniquement la boutique pour %s', async (ref) => {
+    const bill = {
+      invoice_number: ref,
+      customer: { emails: ['user@example.com'] },
+      line_items: [{ id: '7', quantity: 3 }],
+    }
+    mocks.shop.mockResolvedValue(bill)
+    const result = await search(ref)
+    expect(result.statusCode).toBe(200)
+    expect(result.jsonBody).toEqual({ invoice: { ...bill, source: 'prestashop' } })
+    expect(mocks.shop).toHaveBeenCalledWith(ref, 'user@example.com')
+    expect(mocks.penny).not.toHaveBeenCalled()
+  })
+
+  it('rend le même refus pour les deux sources, facture inconnue ou email différent', async () => {
+    mocks.pennylaneImpl = async () => ({
+      invoice_number: 'F-2025-1',
+      customer: { id: 1, emails: ['other@example.com'] },
+    })
+    const mismatch = await search('F-2025-1')
+    mocks.pennylaneImpl = async () => null
+    mocks.shop.mockResolvedValue(null)
+    for (const result of [mismatch, await search('F-2025-1'), await search('#FA000042')]) {
+      expect(result.statusCode).toBe(404)
+      expect(result.jsonBody).toEqual({
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Facture ou adresse e-mail incorrecte',
+          requestId: expect.any(String),
+        },
+      })
+    }
+  })
+
+  it('rend un échec générique en cas de panne boutique', async () => {
+    mocks.shop.mockRejectedValue(new Error('détail confidentiel'))
+    const res = await search('#IN000042')
+    expect(res.statusCode).toBe(503)
+    expect(res.jsonBody).toEqual({
+      error: {
+        code: 'DEPENDENCY_DOWN',
+        message: 'Service de recherche indisponible',
+        requestId: expect.any(String),
+      },
+    })
+    expect(mocks.penny).not.toHaveBeenCalled()
+  })
+
+  it.each(['#FA12345', '#FA1234567', '#DE123456', 'F-2025-123456789'])(
+    'refuse %s sans lecture',
+    async (ref) => {
+      expect((await search(ref)).statusCode).toBe(400)
+      expect(mocks.penny).not.toHaveBeenCalled()
+      expect(mocks.shop).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe('IL-03 format invoiceNumber invalide → 400', () => {
@@ -195,6 +328,7 @@ describe('IL-08 rate limit → 429', () => {
       res
     )
     expect(res.statusCode).toBe(429)
+    expect(res.headers['cache-control']).toBe('no-store')
     expect(String(res.headers['retry-after'])).toBe('45')
   })
 })

@@ -54,9 +54,7 @@ describe('lecture locale de la facture imprimée', () => {
     const { get, read } = setup(true)
     expect(await lookup(read, '#FA000042', '#IN000042', 'test@example.invalid')).toBeNull()
     expect(get).not.toHaveBeenCalled()
-    await expect(lookup(read, '#FA000042', '#FA000042', 'test@example.invalid')).rejects.toThrow(
-      'incohérentes'
-    )
+    await expect(lookup(read, '#FA000042', '#FA000042', 'test@example.invalid')).resolves.toBeNull()
   })
   it('recompose le numéro avec la langue du PDF et le préfixe du clone', async () => {
     const { read } = setup()
@@ -144,5 +142,62 @@ describe('capture de recette sur disque', () => {
     expect(validWitness('#IN000042', 'en')).toBe(true)
     expect(validWitness('#IN000042', 'fr')).toBe(false)
     expect(validWitness('#FA000042', 'de')).toBe(false)
+  })
+})
+
+describe('lecteur commun des factures boutique', () => {
+  it('isole les factures d’une commande pour les deux préfixes imprimés', async () => {
+    const { readShopInvoice } = await import('../../api/_lib/clients/prestashop')
+    const line = {
+      id: '52',
+      id_order: '19',
+      id_order_invoice: '7',
+      product_reference: 'A1',
+      product_name: 'Pommes',
+      product_quantity: '3',
+    }
+    const data: Record<string, Record<string, string>[]> = {
+      order_invoices: [
+        { id: '7', id_order: '19', number: '42' },
+        { id: '8', id_order: '19', number: '43' },
+      ],
+      orders: [{ id: '19', id_customer: '5' }],
+      customers: [{ id: '5', email: 'test@example.invalid' }],
+      order_details: [line, { ...line, id: '53', id_order_invoice: '8', product_name: 'Poires' }],
+    }
+    let ignoreOrderFilter = false
+    const get = vi.fn(async (input: URL | RequestInfo) => {
+      const url = new URL(String(input))
+      const resource = url.pathname.split('/').pop()!
+      let rows = data[resource]!
+      for (const [key, value] of url.searchParams) {
+        if (ignoreOrderFilter && key === 'filter[id_order]') continue
+        if (key.startsWith('filter['))
+          rows = rows.filter((row) => row[key.slice(7, -1)] === value.slice(1, -1))
+      }
+      return new Response(JSON.stringify({ [resource]: rows }))
+    })
+    const read = shopReader('http://127.0.0.1/api', 'local-test', get)
+    for (const ref of ['#FA000042', '#IN000042']) {
+      const result = await readShopInvoice(read, ref, 'test@example.invalid')
+      expect(result?.invoice_number).toBe(ref)
+      expect(result?.line_items).toEqual([{ id: '52', code: 'A1', label: 'Pommes', quantity: 3 }])
+      const url = new URL(String(get.mock.calls.at(-1)![0]))
+      expect(url.searchParams.get('filter[id_order]')).toBe('[19]')
+      expect(url.searchParams.get('filter[id_order_invoice]')).toBe('[7]')
+    }
+    expect(
+      (await readShopInvoice(read, '#FA000043', 'test@example.invalid'))?.line_items[0]?.label
+    ).toBe('Poires')
+    data.order_details = [{ ...line, id_order: '20' }]
+    ignoreOrderFilter = true
+    expect(await readShopInvoice(read, '#FA000042', 'test@example.invalid')).toBeNull()
+  })
+
+  it('exige HTTPS sauf sur la boucle locale explicitement autorisée', async () => {
+    const { createShopReader } = await import('../../api/_lib/clients/prestashop')
+    expect(() => createShopReader('http://127.0.0.1/api', 'key', false)).toThrow()
+    expect(() => createShopReader('http://example.invalid/api', 'key', true)).toThrow()
+    expect(() => createShopReader('https://example.invalid/api', 'key', false)).not.toThrow()
   })
 })

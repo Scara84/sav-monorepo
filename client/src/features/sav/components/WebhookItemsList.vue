@@ -765,17 +765,17 @@ export default {
           ...(props.facture?.customer?.phone ? { phone: props.facture.customer.phone } : {}),
           ...(props.facture?.customer?.name ? { fullName: props.facture.customer.name } : {}),
           // Pennylane v2 : `customer.id` est le numeric internal ID.
-          ...(props.facture?.customer?.id !== undefined && props.facture?.customer?.id !== null
+          ...(props.facture?.source !== 'prestashop' && props.facture?.customer?.id != null
             ? { pennylaneCustomerId: String(props.facture.customer.id) }
             : {}),
-          ...(props.facture?.customer?.external_reference !== undefined &&
-          props.facture?.customer?.external_reference !== null
+          ...(props.facture?.source !== 'prestashop' && props.facture?.customer?.external_reference != null
             ? { externalCustomerId: String(props.facture.customer.external_reference) }
             : {}),
         }
         const captureInvoice = props.facture?.invoice_number
           ? {
               ref: String(props.facture.invoice_number),
+              ...(props.facture.source ? { source: props.facture.source } : {}),
               ...(props.facture.special_mention
                 ? { specialMention: String(props.facture.special_mention) }
                 : {}),

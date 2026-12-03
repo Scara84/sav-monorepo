@@ -121,3 +121,11 @@ node scripts/security/check-xlsx-version.mjs
 ```
 
 `npm audit` n'affiche **pas** les CVE xlsx après la migration CDN (le registry npm ne connaît pas la version CDN — c'est attendu et documenté). Le gate ci-dessus est le contrôle compensatoire (story h-17, DN-3).
+
+### Recherche des factures boutique
+
+Configurer côté serveur `PRESTASHOP_API_URL` avec l’URL HTTPS du webservice
+(chemin `/api`) et `PRESTASHOP_API_KEY` avec une clé autorisant uniquement
+GET sur `order_invoices`, `orders`, `customers` et `order_details`.
+HTTP est accepté uniquement sur 127.0.0.1 ou [::1] en développement ou test
+local (`NODE_ENV=development` ou `test`). Les redirections sont refusées.

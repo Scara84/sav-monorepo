@@ -378,3 +378,22 @@ describe('UAT g→kg — unit="g" normalisée par le schéma (transform)', () =>
     expect(item.unitPriceTtcCents).toBe(1259)
   })
 })
+
+describe('source de la facture', () => {
+  it.each([
+    { ref: 'F-2026-1' },
+    { ref: 'F-2026-1', source: 'pennylane' },
+    { ref: '#IN000042', source: 'prestashop' },
+  ])('conserve la référence et sa source éventuelle', (invoice) => {
+    expect(captureWebhookSchema.parse({ ...basePayload, invoice }).invoice).toEqual(invoice)
+  })
+
+  it('refuse une source inconnue', () => {
+    expect(
+      captureWebhookSchema.safeParse({
+        ...basePayload,
+        invoice: { ref: 'F-2026-1', source: 'other' },
+      }).success
+    ).toBe(false)
+  })
+})

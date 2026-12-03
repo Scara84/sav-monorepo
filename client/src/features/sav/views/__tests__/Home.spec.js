@@ -37,6 +37,7 @@ const $route = { query: {} }
 
 beforeEach(() => {
   mocks.lookupCalls = []
+  mocks.lookupResult = { invoice_number: 'F-2025-37039' }
   mocks.lookupError = null
   $router.push.mockReset()
   $route.query = {}
@@ -52,7 +53,7 @@ function makeWrapper() {
 }
 
 describe('Home.vue — input numéro facture cutover Story 5.7', () => {
-  it('présente la déclaration et un seul exemple de facture', () => {
+  it('présente la déclaration et un exemple de facture groupée', () => {
     const w = makeWrapper()
     expect(w.get('h1').text()).toBe('Déclarer un problème sur un article')
     expect(w.get('button[type="submit"]').text()).toBe('Rechercher ma facture')
@@ -60,27 +61,24 @@ describe('Home.vue — input numéro facture cutover Story 5.7', () => {
     expect(w.get('#invoiceNumber').attributes('placeholder')).toBeUndefined()
   })
 
-  it.each([
-    [true, 'prestashop-proof', '#FA000171', true],
-    [true, 'prestashop-proof', '#FA000172', true],
-    [true, 'prestashop-proof', '#IN000173', true],
-    [true, 'development', '#FA000171', false],
-    [false, 'prestashop-proof', '#IN000173', false],
-  ])('validation de la référence selon le mode (%s, %s, %s)', async (dev, mode, ref, accepted) => {
-    vi.stubEnv('DEV', dev)
-    vi.stubEnv('MODE', mode)
-    try {
-      const w = makeWrapper()
-      expect(w.get('#invoice-hint').text()).toContain(accepted ? '#FA ou #IN' : 'F-2026-00001')
-      await w.get('#invoiceNumber').setValue(ref)
-      await w.get('#email').setValue('test@example.invalid')
-      await w.get('form').trigger('submit.prevent')
-      await flushPromises()
-      expect(mocks.lookupCalls).toHaveLength(accepted ? 1 : 0)
-      w.unmount()
-    } finally {
-      vi.unstubAllEnvs()
+  it.each(['#FA000171', '#IN000171'])('ouvre la sélection pour %s', async (reference) => {
+    const w = makeWrapper()
+    mocks.lookupResult = {
+      invoice_number: reference,
+      source: 'prestashop',
+      line_items: [{ label: 'Pommes', quantity: 3 }],
     }
+    expect(w.get('#invoice-hint').text()).toContain('#IN000123')
+    await w.get('#invoiceNumber').setValue(reference)
+    await w.get('#email').setValue('test@example.invalid')
+    await w.get('form').trigger('submit.prevent')
+    await flushPromises()
+    expect(mocks.lookupCalls).toEqual([{ invoiceNumber: reference, email: 'test@example.invalid' }])
+    const screen = $router.push.mock.calls[0][0]
+    expect(screen.name).toBe('InvoiceDetails')
+    expect(screen.query).toBeUndefined()
+    expect(JSON.parse(screen.state.webhookResponse)).toEqual(mocks.lookupResult)
+    w.unmount()
   })
 
   it('saisie F-2025-12345 valide → submit fire + router.push InvoiceDetails', async () => {
@@ -97,7 +95,8 @@ describe('Home.vue — input numéro facture cutover Story 5.7', () => {
     expect($router.push).toHaveBeenCalled()
     const arg = $router.push.mock.calls[0][0]
     expect(arg.name).toBe('InvoiceDetails')
-    expect(arg.query.invoiceNumber).toBe('F-2025-12345')
+    expect(arg.query).toBeUndefined()
+    expect(arg.state.invoiceNumber).toBe('F-2025-12345')
   })
 
   it("saisie ZF4SLLB1CU (legacy hashid) → toast d'erreur, pas de fetch", async () => {
@@ -133,7 +132,7 @@ describe('Home.vue — input numéro facture cutover Story 5.7', () => {
     expect(mocks.lookupCalls[0]?.invoiceNumber).toBe('F-2025-37039')
   })
 
-  it('404 → toast "Référence facture incorrecte."', async () => {
+  it('404 → toast "Facture ou adresse e-mail incorrecte."', async () => {
     // H-10 W95 : alert() remplacé par toast [role="alert"]
     mocks.lookupError = { response: { status: 404 } }
     const w = makeWrapper()
@@ -143,7 +142,7 @@ describe('Home.vue — input numéro facture cutover Story 5.7', () => {
     await flushPromises()
     const toast = w.find('[role="alert"]')
     expect(toast.exists()).toBe(true)
-    expect(toast.text()).toContain('Référence facture incorrecte.')
+    expect(toast.text()).toContain('Facture ou adresse e-mail incorrecte.')
   })
 
   it('429 → toast rate-limit', async () => {

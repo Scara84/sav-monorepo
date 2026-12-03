@@ -226,6 +226,24 @@ describe('WebhookItemsList.vue — H-05 Upload OneDrive flow (AC#1 / AC#2 / AC#3
     vi.useRealTimers()
   })
 
+  it.each(['#FA000042', '#IN000042'])('transmet la sélection boutique avec sa référence %s', async (ref) => {
+    wrapper = createWrapper({
+      facture: { source: 'prestashop', invoice_number: ref, customer: { id: 8, emails: ['test@example.invalid'] } },
+      items: [{ id: '52', label: 'Pommes', code: 'A1', quantity: 3 }],
+    })
+    await wrapper.get('#signal-0').trigger('click')
+    await wrapper.get('#quantity-0').setValue('2')
+    await wrapper.get('#unit-0').setValue('piece')
+    await wrapper.get('#reason-0').setValue('manquant')
+    await wrapper.get('form').trigger('submit')
+    await wrapper.vm.submitAllForms()
+    expect(mockSubmitSavWebhook.mock.calls[0][0]).toMatchObject({
+      invoice: { ref, source: 'prestashop' },
+      items: [{ invoiceLineId: '52', productCode: 'A1', productName: 'Pommes', qtyInvoiced: 3, qtyRequested: 2 }],
+    })
+    expect(mockSubmitSavWebhook.mock.calls[0][0].customer).not.toHaveProperty('pennylaneCustomerId')
+  })
+
   it('attend la capture unique, conserve la photo et confirme après la reprise réussie', async () => {
     wrapper = createWrapper({}, document.body)
     const photo = createMockImageFile()

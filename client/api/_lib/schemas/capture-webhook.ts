@@ -141,6 +141,7 @@ export const captureWebhookSchema = z.object({
   invoice: z
     .object({
       ref: z.string().max(64),
+      source: z.enum(['pennylane', 'prestashop']).optional(),
       date: z.string().datetime().optional(),
       // Story 5.7 — extension parité emails Make scenario 2.
       specialMention: z.string().max(64).optional(),
