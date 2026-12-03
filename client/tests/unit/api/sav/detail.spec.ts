@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { signJwt } from '../../../../api/_lib/middleware/with-auth'
 import type { SessionUser } from '../../../../api/_lib/types'
 import { mockReq, mockRes } from '../_lib/test-helpers'
@@ -11,6 +11,7 @@ const db = vi.hoisted(() => ({
   audit: [] as Array<Record<string, unknown>>,
   settings: [] as Array<Record<string, unknown>>,
   creditNote: null as Record<string, unknown> | null,
+  compensation: null as Record<string, unknown> | null,
   compensationReadError: false,
   rateLimitAllowed: true,
   // Story 8.5 — supplier claims for supplierClaim badge (AC #3, DN-2=A)
@@ -18,6 +19,7 @@ const db = vi.hoisted(() => ({
 }))
 
 function resetDb(): void {
+  db.compensation = null
   db.compensationReadError = false
   db.savRow = null
   db.comments = []
@@ -106,7 +108,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       if (fn === 'get_shop_compensation' && args.p_sav_id === 1) {
         if (db.compensationReadError) throw new Error('fixture: unavailable')
         return Promise.resolve({
-          data: { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'shop_code', status: 'confirmed', amount_cents: 1990, external_reference: 'TEST-A' },
+          data: db.compensation,
           error: null,
         })
       }
@@ -164,6 +166,8 @@ beforeEach(() => {
   resetDb()
 })
 
+afterEach(() => { vi.unstubAllEnvs() })
+
 describe('GET /api/sav/:id (Story 3.4)', () => {
   it('TS-01: 401 sans cookie', async () => {
     const res = mockRes()
@@ -191,6 +195,7 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
   })
 
   it('TS-05: 200 avec sav + comments + auditTrail projetés', async () => {
+    db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'shop_code', status: 'confirmed', amount_cents: 1990, external_reference: 'TEST-A' }
     db.savRow = {
       id: 1,
       reference: 'SAV-2026-00001',
@@ -274,6 +279,26 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     expect(degraded.statusCode).toBe(200)
     expect(degraded.jsonBody).toMatchObject({ data: { sav: {
       reference: 'SAV-2026-00001', compensation: { status: 'unavailable' },
+    } } })
+  })
+
+  it('avec le seul relais Stripe, permet de suivre un remboursement déjà référencé', async () => {
+    vi.stubEnv('SHOP_PAYMENT_CONNECTOR_URL', '')
+    vi.stubEnv('STRIPE_TEST_CONNECTOR_URL', 'http://127.0.0.1:19000/stripe')
+    db.savRow = { id: 1, reference: 'SAV-1', invoice_source: 'prestashop', lines: [], files: [] }
+
+    const initial = mockRes()
+    await handler(req('1'), initial)
+    expect(initial.statusCode).toBe(200)
+    expect(initial.jsonBody).toMatchObject({ data: { sav: { stripeRefundAvailable: false } } })
+
+    db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'stripe_refund',
+      status: 'confirmed', amount_cents: 875, external_reference: 're_fixture' }
+    const tracked = mockRes()
+    await handler(req('1'), tracked)
+    expect(tracked.statusCode).toBe(200)
+    expect(tracked.jsonBody).toMatchObject({ data: { sav: {
+      stripeRefundAvailable: true, compensation: { status: 'confirmed', externalReference: 're_fixture' },
     } } })
   })
 

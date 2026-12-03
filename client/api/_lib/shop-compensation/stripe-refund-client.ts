@@ -44,9 +44,13 @@ function localEndpoint(value: string | undefined) {
   } catch { return null }
 }
 
+export function stripeTestEndpoint() {
+  return localEndpoint(process.env.STRIPE_TEST_CONNECTOR_URL)
+}
+
 export function refundConnectors() {
   const resolver = localEndpoint(process.env.SHOP_PAYMENT_CONNECTOR_URL)
-  const stripe = localEndpoint(process.env.STRIPE_TEST_CONNECTOR_URL)
+  const stripe = stripeTestEndpoint()
   if (!resolver || !stripe || resolver.href === stripe.href) return null
   return { resolver, stripe }
 }
@@ -93,7 +97,7 @@ async function stripeFetch(url: URL, init?: RequestInit) {
 }
 
 async function stripeRead(base: URL, path: string) {
-  const response = await stripeFetch(stripeUrl(base, path))
+  const response = await stripeFetch(stripeUrl(base, path), { method: 'GET', cache: 'no-store' })
   if (response.status === 404 && (await response.json())?.error?.code === 'resource_missing') {
     throw new PaymentRefusal('Paiement Stripe de test introuvable.')
   }
@@ -143,6 +147,19 @@ function assertMatch(refund: Refund, charge: string, operation: string, amount: 
     || refund.metadata.sav_operation_id !== operation || (known !== null && refund.id !== known)) {
     throw new Error('Correspondance du remboursement incertaine')
   }
+}
+
+export function refundStatus(refund: Refund) {
+  return {
+    succeeded: 'confirmed', failed: 'failed', canceled: 'failed', pending: 'pending', requires_action: 'needs_action',
+  }[refund.status]
+}
+
+export async function readKnownRefund(base: URL, charge: string, operation: string, amount: number, reference: string) {
+  await readCharge(base, charge)
+  const refund = refundObject.parse(await stripeRead(base, 'refunds/' + refundId.parse(reference)))
+  assertMatch(refund, charge, operation, amount, reference)
+  return refund
 }
 
 export async function reconcile(base: URL, charge: Charge, operation: string, amount: number, known: string | null) {

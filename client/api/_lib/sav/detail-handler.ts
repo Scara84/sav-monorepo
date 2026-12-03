@@ -369,6 +369,10 @@ function buildCoreHandler(savId: number): ApiHandler {
         try {
           const { data, error } = await admin.rpc('get_shop_compensation', { p_sav_id: savId })
           if (error) throw error
+          if (data?.mode === 'stripe_refund' && data.external_reference &&
+              ['confirmed', 'pending', 'needs_action'].includes(data.status)) {
+            sav.stripeRefundAvailable = stripeRefundAvailable(true)
+          }
           sav.compensation = data && {
             reservationId: data.id,
             mode: data.mode,

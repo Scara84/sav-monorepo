@@ -101,3 +101,14 @@ skips automatically with `describe.skipIf(!HAS_DB)(...)`. No false failures.
 The companion audit script `client/scripts/audit-check-constraints.mjs` skips
 variable-based INSERT values (e.g. `source: v_source`). This is documented
 behavior — static analysis cannot resolve runtime variable values.
+
+## Compensation boutique sur base jetable
+
+Depuis la racine du dépôt, lancer `python3 client/tests/integration/shop-compensation/run.py`.
+Prérequis : dépendances du client installées, Node.js, Python 3 et outils PostgreSQL 15
+(`initdb`, `pg_ctl`, `psql`) dans le PATH. Exécuter avec un utilisateur non-root.
+
+La commande applique les migrations sur une base neuve accessible par socket privé,
+vérifie l’avoir numéroté du circuit groupé puis exerce les deux handlers et leurs RPC.
+La boutique et Stripe sont simulés en mémoire. La base est arrêtée et supprimée
+à la sortie, y compris si un test échoue.

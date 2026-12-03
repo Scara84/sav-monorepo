@@ -1,43 +1,19 @@
 """Run the SQL suite and overlapping RPCs on a disposable Unix-socket-only cluster."""
-from contextlib import ExitStack
-from pathlib import Path
 import select
-import shutil
 import subprocess
 import tempfile
 import time
+import sys
 
-HERE = Path(__file__).resolve().parent
-BIN = Path(shutil.which("initdb")).parent
+sys.dont_write_bytecode = True
+from shop_fixture_db import HERE, disposable_database
 
 
 def run_suite(directory):
-    # No inherited libpq settings, user startup files, credentials or TCP listeners.
-    env = {"HOME": directory, "PATH": f"{BIN}:/usr/bin:/bin", "LC_ALL": "C",
-           "PGOPTIONS": "-c statement_timeout=8000"}
-    data = f"{directory}/db"
-
-    def run(*args, **kwargs):
-        return subprocess.run(args, env=env, text=True, check=True, **kwargs)
-
-    run(BIN / "initdb", "-D", data, "-U", "fixture", "-A", "trust", stdout=subprocess.DEVNULL)
-    run(BIN / "pg_ctl", "-D", data, "-l", f"{directory}/postgres.log",
-        "-o", f"-k {directory} -c listen_addresses=''", "-w", "start")
-    with ExitStack() as cleanup:
-        cleanup.callback(run, BIN / "pg_ctl", "-D", data, "-m", "immediate", "-w", "stop")
-        psql = [BIN / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
-                "-h", directory, "-d", "postgres", "-U", "fixture"]
-
-        def sql(statement):
-            return run(*psql, "-c", statement, capture_output=True).stdout.strip()
-
-        sql("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS")
-        for migration in sorted((HERE.parents[1] / "migrations").glob("*.sql")):
-            result = subprocess.run([*psql, "-f", migration], env=env, text=True, capture_output=True)
-            if result.returncode:
-                raise RuntimeError(result.stderr)
+    with disposable_database(directory) as (env, psql, run, sql):
         run(*psql, "-f", HERE / "shop_compensation.test.sql")
         run(*psql, "-f", HERE / "shop_stripe_refund.test.sql")
+        run(*psql, "-f", HERE / "reconcile_shop_stripe_refund.test.sql")
         for first, second in [("shop_code", "stripe_refund"), ("stripe_refund", "shop_code"),
                               ("shop_code", "shop_code"), ("shop_code", "edit_line"),
                               ("shop_code", "change_source"), ("shop_code", "deactivate"),
@@ -45,12 +21,30 @@ def run_suite(directory):
                               ("confirm", "refuse"), ("refuse", "confirm"),
                               ("dispatch", "predispatch_refusal"), ("predispatch_refusal", "dispatch"),
                               ("observation", "certified_refusal"), ("certified_refusal", "observation"),
-                              ("retry_after", "retry_after")]:
+                              ("retry_after", "retry_after"), ("refresh", "stale_refresh"),
+                              ("refresh", "stale_create"), ("create_observation", "stale_refresh")]:
             dossier = run(*psql, "-f", HERE / "_shop_compensation_fixture.sql",
                           "-c", "SELECT pg_temp.shop_fixture()", capture_output=True).stdout.strip()
             actor = sql(f"SELECT assigned_to FROM sav WHERE id={dossier}")
             reserve_first = f"SET ROLE service_role; SELECT reserve_shop_compensation({dossier}, '{first}', 19, {actor})->>'id'"
-            if first == "retry_after":
+            if first in ("refresh", "create_observation"):
+                operation = sql(f"SELECT reserve_shop_compensation({dossier}, 'stripe_refund', 19, {actor})->>'id'")
+                charge = f"ch_{dossier}"
+                refund = f"re_{dossier}"
+                sql(f"SELECT start_shop_stripe_refund('{operation}', '{charge}')")
+                observe = f"SELECT observe_shop_stripe_refund('{operation}', '{charge}', '{refund}', "
+                sql(observe + "'pending')")
+                version = sql(f"SELECT read_shop_stripe_refund({dossier}, {actor}, '{operation}')->>'observation_version'")
+                refresh = f"SELECT reconcile_shop_stripe_refund({dossier}, {actor}, '{operation}', '{charge}', '{refund}', "
+                actions = {
+                    "refresh": refresh + f"'needs_action', {version})->>'id'",
+                    "stale_refresh": refresh + f"'failed', {version})->>'id'",
+                    "create_observation": observe + "'confirmed')->>'id'",
+                    "stale_create": observe + "'confirmed')->>'id'",
+                }
+                holder_sql = f"SET ROLE service_role; {actions[first]}"
+                waiter_sql = f"SET ROLE service_role; {actions[second]}"
+            elif first == "retry_after":
                 previous = sql(f"SELECT reserve_shop_compensation({dossier}, 'stripe_refund', 19, {actor})->>'id'")
                 sql(f"SELECT refuse_unattempted_shop_stripe_refund('{previous}')")
                 holder_sql = (f"SET ROLE service_role; SELECT reserve_shop_compensation({dossier}, "
@@ -112,7 +106,9 @@ def run_suite(directory):
                     elif second in ("deactivate", "unassign"):
                         assert waiter.returncode == 0, error
                     else:
-                        expected = {"edit_line": "SHOP_COMPENSATION_LINES_LOCKED",
+                        expected = {"stale_refresh": "SHOP_STRIPE_STALE_OBSERVATION",
+                                    "stale_create": "SHOP_STRIPE_STALE_OBSERVATION",
+                                    "edit_line": "SHOP_COMPENSATION_LINES_LOCKED",
                                     "refuse": "SHOP_COMPENSATION_ALREADY_CONFIRMED",
                                     "dispatch": "SHOP_STRIPE_TERMINAL",
                                     "observation": "SHOP_STRIPE_TERMINAL",
@@ -122,6 +118,11 @@ def run_suite(directory):
                                     "close": "SHOP_COMPENSATION_PENDING",
                                     "change_source": "SHOP_COMPENSATION_IDENTITY_LOCKED"}
                         assert waiter.returncode != 0 and expected.get(second, "SHOP_COMPENSATION_CONFLICT") in error
+            if first in ("refresh", "create_observation"):
+                status = "confirmed" if first == "create_observation" else "needs_action"
+                assert sql(f"SELECT get_shop_compensation({dossier})->>'status'") == status
+                print(f"{first} + {second}: stale provider response rejected")
+                continue
             if first == "retry_after":
                 assert reservation_id != previous
                 assert sql(f"SELECT count(*) FROM shop_compensation_private.reservations WHERE sav_id={dossier}") == "2"

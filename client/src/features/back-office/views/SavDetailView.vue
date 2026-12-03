@@ -159,7 +159,9 @@ function scrollToFirstBlocking(event: Event): void {
 }
 
 const isShopInvoice = computed(() => sav.value?.invoiceSource === 'prestashop')
-const compensationLocksLines = computed(() => ['reserved', 'pending', 'confirmed'].includes(sav.value?.compensation?.status ?? ''))
+const compensationInProgress = computed(() => ['reserved', 'pending', 'needs_action'].includes(sav.value?.compensation?.status ?? ''))
+const canEditLines = computed(() => sav.value?.status === 'in_progress' && !compensationInProgress.value
+  && sav.value.compensation?.status !== 'confirmed')
 const showPreview = computed(
   () => sav.value?.status === 'in_progress' || sav.value?.status === 'validated'
 )
@@ -213,7 +215,7 @@ function focusLineControl(id: number, control: string): void {
 }
 
 function beginEditLine(l: SavDetailLine): void {
-  if (sav.value?.status !== 'in_progress' || lineEdit.savingLineId.value !== null) return
+  if (!canEditLines.value || lineEdit.savingLineId.value !== null) return
   lineError.value = null
   const previous = lineEdit.editingLineId.value
   if (previous !== null) delete editDraft[previous]
@@ -249,8 +251,8 @@ function cancelEditLine(): void {
   }
 }
 
-watch(() => sav.value?.status, (status) => {
-  if (status && status !== 'in_progress' && lineEdit.editingLineId.value !== null) cancelEditLine()
+watch(canEditLines, (allowed) => {
+  if (!allowed && lineEdit.editingLineId.value !== null) cancelEditLine()
 })
 
 // P2 (CR Blind-5) : locale FR — accepter virgule comme séparateur décimal.
@@ -267,7 +269,7 @@ function isEmptyDraftField(v: unknown): boolean {
 
 async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
   const draft = editDraft[l.id]
-  if (!draft || sav.value?.status !== 'in_progress' || lineEdit.savingLineId.value !== null) return
+  if (!draft || !canEditLines.value || lineEdit.savingLineId.value !== null) return
   lineError.value = null
   const row = (event.currentTarget as HTMLElement).closest('tbody')
   const inputs = row?.querySelectorAll<HTMLInputElement>('input[data-quantity]')
@@ -365,7 +367,7 @@ async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
 }
 
 async function deleteLineConfirmed(l: SavDetailLine): Promise<void> {
-  if (!confirmFn(`Supprimer la ligne ${l.lineNumber ?? l.position} (${l.productNameSnapshot}) ?`))
+  if (!canEditLines.value || !confirmFn(`Supprimer la ligne ${l.lineNumber ?? l.position} (${l.productNameSnapshot}) ?`))
     return
   const result = await lineEdit.deleteLine(l.id)
   if (!result.ok) {
@@ -391,7 +393,7 @@ function confirmFn(message: string): boolean {
 // Modal ajout ligne
 const addLineOpen = ref(false)
 function openAddLine(): void {
-  addLineOpen.value = true
+  if (canEditLines.value) addLineOpen.value = true
 }
 
 // Story 4.8 — Modal import prix fournisseur
@@ -417,6 +419,7 @@ async function handleAddLineCreate(body: {
   vatRateBpSnapshot?: number
   creditCoefficient?: number
 }): Promise<void> {
+  if (!canEditLines.value) return
   const result = await lineEdit.createLine({ ...body })
   if (!result.ok) {
     toastMessage.value = result.error.message
@@ -444,13 +447,20 @@ const submittingCompensation = ref(false)
 const mayChooseCompensation = computed(() => isOperator.value && (
   currentUser.value?.role === 'admin' || (currentUser.value?.role === 'sav-operator' && currentUser.value.sub === sav.value?.assignedTo)
 ))
+const knownRefund = computed(() => {
+  const op = sav.value?.compensation
+  return op && op.status !== 'unavailable' && op.mode === 'stripe_refund'
+    && ['pending', 'confirmed', 'needs_action'].includes(op.status) && op.externalReference && op.reservationId
+    ? op : null
+})
 function maySubmitCompensation(mode: ShopMode): boolean {
   const dossier = sav.value
   if (!dossier || !isShopInvoice.value || !mayChooseCompensation.value) return false
   if (!(mode === 'shop_code' ? dossier.shopCodeAvailable : dossier.stripeRefundAvailable)) return false
   const operation = dossier.compensation
+  if (operation?.status === 'unavailable') return false
   if (operation && operation.status !== 'refused' && operation.status !== 'failed') {
-    return (operation.status === 'reserved' || operation.status === 'pending' || operation.status === 'needs_action') && operation.mode === mode
+    return (operation.status === 'reserved' || Boolean(knownRefund.value)) && operation.mode === mode
   }
   if (operation && !operation.reservationId) return false
   return ['in_progress', 'validated'].includes(dossier.status) && canValidate.value &&
@@ -467,10 +477,10 @@ async function submitCompensation(mode: ShopMode): Promise<void> {
   const id = sav.value?.id
   if (!id || submittingCompensation.value || !maySubmitCompensation(mode)) return
   const current = sav.value?.compensation
-  const tracking = current?.status === 'pending' || current?.status === 'needs_action'
-  const resume = current?.status === 'reserved' || tracking
+  const tracking = knownRefund.value
+  const resume = current?.status === 'reserved' ? current : tracking
   const retryId = current?.status === 'refused' || current?.status === 'failed' ? current.reservationId : undefined
-  const amountCents = resume ? current.amountCents : preview.totalTtcCents.value
+  const amountCents = resume ? resume.amountCents : preview.totalTtcCents.value
   const isCode = mode === 'shop_code'
   const label = isCode ? 'le code boutique' : 'le remboursement Stripe'
   const prompt = retryId
@@ -482,7 +492,7 @@ async function submitCompensation(mode: ShopMode): Promise<void> {
     const endpoint = isCode ? 'shop-code' : 'stripe-refund'
     const response = await fetch(`/api/sav/${id}/${endpoint}`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ amountCents, expectedPreviousReservationId: retryId }), signal: AbortSignal.timeout(25_000),
+      body: JSON.stringify(tracking ? { refreshReservationId: tracking.reservationId } : { amountCents, expectedPreviousReservationId: retryId }), signal: AbortSignal.timeout(25_000),
     })
     const result = await response.json()
     if (savId.value !== id) return
@@ -649,8 +659,8 @@ function isTransitioning(s: SavStatus): boolean {
 // Boutons header — lisibilité Vue.
 const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
-const showCloseButton = computed(() => !['reserved', 'pending'].includes(sav.value?.compensation?.status ?? '') && allowsTransition('closed'))
-const showCancelButton = computed(() => !['reserved', 'pending'].includes(sav.value?.compensation?.status ?? '') && allowsTransition('cancelled'))
+const showCloseButton = computed(() => !compensationInProgress.value && allowsTransition('closed'))
+const showCancelButton = computed(() => !compensationInProgress.value && allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
   await transitionStatus('received')
@@ -659,10 +669,11 @@ async function startSav(): Promise<void> {
   await transitionStatus('in_progress')
 }
 async function closeSav(): Promise<void> {
-  if (!confirmFn('Clôturer ce SAV ? L’état "clos" est définitif.')) return
+  if (!showCloseButton.value || !confirmFn('Clôturer ce SAV ? L’état "clos" est définitif.')) return
   await transitionStatus('closed')
 }
 async function cancelSav(): Promise<void> {
+  if (!showCancelButton.value) return
   const raw = window.prompt('Motif (optionnel) — annuler ce SAV ?')
   // null = clic Annuler dans la prompt → on n'annule pas le SAV
   if (raw === null) return
@@ -1562,7 +1573,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             </template>
             <dd v-if="canRefund">
               <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('stripe_refund')">
-                {{ (sav.compensation?.status === 'pending' || sav.compensation?.status === 'needs_action') ? 'Actualiser le remboursement' : sav.compensation?.status === 'reserved' ? 'Reprendre le remboursement' : 'Rembourser sur Stripe' }}
+                {{ knownRefund ? 'Actualiser le remboursement' : sav.compensation?.status === 'reserved' ? 'Reprendre le remboursement' : 'Rembourser sur Stripe' }}
               </button>
             </dd>
             <dd v-if="canIssueShopCode">
@@ -1889,7 +1900,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm line-save"
-                    :disabled="lineEdit.savingLineId.value !== null || sav.status !== 'in_progress'"
+                    :disabled="lineEdit.savingLineId.value !== null || !canEditLines"
                     :data-testid="`save-line-${l.id}`"
                     @click="saveEditLine(l, $event)"
                   >
@@ -1908,7 +1919,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm"
-                    :disabled="sav.status !== 'in_progress' || compensationLocksLines"
+                    :disabled="!canEditLines"
                     :id="`edit-line-${l.id}`"
                     :data-testid="`edit-line-${l.id}`"
                     @click="beginEditLine(l)"
@@ -1918,7 +1929,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm btn-danger"
-                    :disabled="sav.status !== 'in_progress' || compensationLocksLines"
+                    :disabled="!canEditLines"
                     :data-testid="`delete-line-${l.id}`"
                     @click="deleteLineConfirmed(l)"
                   >
@@ -1987,7 +1998,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           </span>
         </div>
 
-        <div v-if="sav.status === 'in_progress' && !compensationLocksLines" class="lines-actions">
+        <div v-if="canEditLines" class="lines-actions">
           <button
             type="button"
             class="btn-primary"
@@ -2000,7 +2011,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
       </section>
 
       <AddLineDialog
-        :open="addLineOpen"
+        :open="addLineOpen && canEditLines"
         :saving="lineEdit.savingLineId.value === -1"
         @create="handleAddLineCreate"
         @cancel="addLineOpen = false"

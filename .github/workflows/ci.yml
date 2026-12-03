@@ -180,6 +180,9 @@ jobs:
           sudo apt-get install -y postgresql postgresql-contrib
           PATH="$(pg_config --bindir):$PATH" python3 client/supabase/tests/rpc/shop_compensation_concurrency.py
 
+      - name: Verify both shop compensation handlers on a disposable cluster
+        run: PATH="$(pg_config --bindir):$PATH" python3 client/tests/integration/shop-compensation/run.py
+
       - name: Run security tests
         env:
           PGPASSWORD: postgres

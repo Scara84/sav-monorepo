@@ -25,12 +25,20 @@ function json(data: unknown, status = 200) {
 
 function setup() {
   const state = {
-    id: operation, mode: 'stripe_refund', status: 'reserved', invoice_ref: '#IN000123',
+    id: operation, sav_id: 11, observation_version: 0, mode: 'stripe_refund', status: 'reserved', invoice_ref: '#IN000123',
     beneficiary_email: email, amount_cents: 500, external_reference: null as string | null,
     stripe_charge_id: null as string | null, stripe_attempted_at: null as string | null,
   }
   rpc.mockImplementation(async (name, args) => {
     switch (name) {
+      case 'read_shop_stripe_refund':
+        expect(args).toEqual({ p_sav_id: 11, p_actor_operator_id: 4, p_reservation_id: operation })
+        break
+      case 'reconcile_shop_stripe_refund':
+        expect(args.p_expected_version).toBe(state.observation_version)
+        state.observation_version++
+        state.status = args.p_status
+        break
       case 'reserve_shop_compensation':
         expect(args).toEqual({ p_sav_id: 11, p_actor_operator_id: 4, p_mode: 'stripe_refund', p_amount_cents: 500 })
         break
@@ -93,6 +101,11 @@ function setup() {
     }
     if (url.pathname === '/v1/charges/' + chargeId) return control.plainProjection ? Response.json(payment) : json(payment)
     if (url.pathname === '/v1/payment_intents/pi_test') return json(intent)
+    if (url.pathname === '/v1/refunds/' + refund.id) {
+      expect(init?.method).toBe('GET')
+      expect(init?.cache).toBe('no-store')
+      return json(refund)
+    }
     expect(url.pathname).toBe('/v1/refunds')
     if (init?.method !== 'POST') {
       expect(url.searchParams.get('charge')).toBe(chargeId)
@@ -216,6 +229,87 @@ describe('remboursement sur le paiement de test d’origine', () => {
     f.refund.status = 'succeeded'
     expect((await issue()).jsonBody).toEqual({ status: 'confirmed', reference: 're_test' })
     expect(f.posts()).toBe(1)
+  })
+
+  it.each([['failed', 'failed'], ['requires_action', 'needs_action']])('relit un confirmé devenu %s, sans réservation ni envoi', async (remote, expected) => {
+    const f = setup()
+    expect((await issue()).jsonBody).toEqual({ status: 'confirmed', reference: 're_test' })
+    rpc.mockClear()
+    f.fetchMock.mockClear()
+    f.refund.status = remote
+    vi.stubEnv('SHOP_PAYMENT_CONNECTOR_URL', '')
+    expect((await issue({ refreshReservationId: operation })).jsonBody).toEqual({ status: expected, reference: 're_test' })
+    expect(f.state.status).toBe(expected)
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['read_shop_stripe_refund', 'reconcile_shop_stripe_refund'])
+    expect(f.fetchMock.mock.calls.map(([url, init]) => [new URL(url).pathname, init?.method])).toEqual([
+      ['/v1/charges/' + chargeId, 'GET'], ['/v1/refunds/re_test', 'GET'],
+    ])
+  })
+
+  it.each(['pending', 'requires_action'])('un rejeu par montant après actualisation utilise le rapprochement pour %s', async remote => {
+    const f = setup()
+    f.refund.status = remote
+    await issue()
+    await issue({ refreshReservationId: operation })
+    f.refund.status = 'succeeded'
+    rpc.mockClear()
+    f.fetchMock.mockClear()
+    expect((await issue()).jsonBody).toEqual({ status: 'confirmed', reference: 're_test' })
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+      'reserve_shop_compensation', 'read_shop_stripe_refund', 'reconcile_shop_stripe_refund',
+    ])
+    expect(f.posts()).toBe(0)
+  })
+
+  it('refuse le rejeu par montant si la référence relue diffère de la réservation', async () => {
+    const f = setup()
+    f.refund.status = 'pending'
+    await issue()
+    rpc.mockResolvedValueOnce({ data: { ...f.state } })
+      .mockResolvedValueOnce({ data: { ...f.state, external_reference: 're_other' } })
+    f.fetchMock.mockClear()
+    expect((await issue()).statusCode).toBe(503)
+    expect(f.fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('relit la référence après une observation concurrente et abandonne la réponse périmée', async () => {
+    const f = setup()
+    await issue()
+    const original = rpc.getMockImplementation()!
+    let stale = true
+    rpc.mockImplementation(async (name, args) => {
+      if (name === 'reconcile_shop_stripe_refund' && stale) {
+        stale = false
+        f.state.observation_version++
+        f.refund.status = 'failed'
+        return { error: { message: 'SHOP_STRIPE_STALE_OBSERVATION' } }
+      }
+      return original(name, args)
+    })
+    f.fetchMock.mockClear()
+    expect((await issue({ refreshReservationId: operation })).jsonBody).toEqual({ status: 'failed', reference: 're_test' })
+    expect(f.fetchMock.mock.calls.filter(([url]) => new URL(url).pathname === '/v1/refunds/re_test')).toHaveLength(2)
+    expect(f.posts()).toBe(0)
+  })
+
+  it('conserve le statut en cas de réponse discordante et refuse le mélange lecture/création', async () => {
+    const f = setup()
+    await issue()
+    rpc.mockClear()
+    f.fetchMock.mockClear()
+    f.refund.metadata.sav_operation_id = 'autre'
+    expect((await issue({ refreshReservationId: operation })).statusCode).toBe(503)
+    expect(f.state.status).toBe('confirmed')
+    expect((await issue({ refreshReservationId: operation, amountCents: 500 })).statusCode).toBe(400)
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['read_shop_stripe_refund'])
+    expect(f.posts()).toBe(0)
+  })
+
+  it('refuse une lecture non autorisée avant toute consultation distante', async () => {
+    const f = setup()
+    rpc.mockResolvedValueOnce({ error: { message: 'SHOP_COMPENSATION_FORBIDDEN' } })
+    expect((await issue({ refreshReservationId: operation })).statusCode).toBe(403)
+    expect(f.fetchMock).not.toHaveBeenCalled()
   })
 
   it('refuse de lire une réponse Stripe non projetée', async () => {

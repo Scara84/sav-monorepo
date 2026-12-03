@@ -265,21 +265,47 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     wrapper.unmount()
   })
 
+  it.each(['in_progress', 'validated'])('verrouille les lignes et les transitions du dossier %s si Stripe exige une intervention', async status => {
+    globalThis.fetch = vi.fn(async input => jsonResponse(200, String(input).includes('/api/auth/me')
+      ? ME_RESPONSE
+      : makeSavPayload({
+        status, invoiceSource: 'prestashop', stripeRefundAvailable: true,
+        compensation: { mode: 'stripe_refund', status: 'needs_action', amountCents: 500,
+          reservationId: '7881ff35-87ed-4919-8c61-acba7380cb85', externalReference: 're_test' },
+        lines: [{ id: 1, position: 1, qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+          qtyArbitrated: 1, unitArbitrated: 'kg', unitPriceTtcCents: 500, vatRateBpSnapshot: 0, pieceToKgWeightG: null,
+          creditCoefficient: 1, creditAmountCents: 500, validationStatus: 'ok' }],
+      })))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-line-1"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="delete-line-1"]').attributes('disabled')).toBeDefined()
+    for (const action of ['sav-add-line-btn', 'sav-close-btn', 'sav-cancel-btn']) {
+      expect(wrapper.find(`[data-testid="${action}"]`).exists()).toBe(false)
+    }
+    expect(wrapper.text()).toContain('Actualiser le remboursement')
+    wrapper.unmount()
+  })
+
   it.each([
-    ['pending', 'Remboursement en attente chez Stripe'],
-    ['needs_action', 'Intervention requise. Consultez le remboursement dans Stripe en mode test avec sa référence.'],
-  ])('actualise un remboursement %s sans proposer de code concurrent', async (status, label) => {
+    ['pending', 'Remboursement en attente chez Stripe', 'confirmed', 'Compensation confirmée'],
+    ['confirmed', 'Compensation confirmée', 'needs_action', 'Intervention requise'],
+    ['confirmed', 'Compensation confirmée', 'failed', 'Échec du remboursement Stripe'],
+    ['needs_action', 'Intervention requise. Consultez le remboursement dans Stripe en mode test avec sa référence.', 'confirmed', 'Compensation confirmée'],
+  ])('actualise un remboursement %s sans proposer de code concurrent', async (status, label, nextStatus, nextLabel) => {
     const calls: unknown[] = []
     const confirmDialog = vi.spyOn(window, 'confirm')
     globalThis.fetch = vi.fn(async (input, init) => {
       if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
       if (String(input).endsWith('/stripe-refund') && init?.method === 'POST') {
         calls.push(JSON.parse(String(init.body)))
-        return jsonResponse(200, { status: 'confirmed', reference: 're_test' })
+        return jsonResponse(200, { status: nextStatus, reference: 're_test' })
       }
       return jsonResponse(200, makeSavPayload({
         status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true, stripeRefundAvailable: true,
-        compensation: { mode: 'stripe_refund', status: calls.length ? 'confirmed' : status,
+        compensation: { mode: 'stripe_refund', reservationId: '7881ff35-87ed-4919-8c61-acba7380cb85', status: calls.length ? nextStatus : status,
           amountCents: 875, externalReference: 're_test' },
       }))
     })
@@ -292,8 +318,8 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     await wrapper.findAll('button').find(btn => btn.text().includes('Actualiser le remboursement'))!.trigger('click')
     await flushPromises()
     expect(confirmDialog).not.toHaveBeenCalled()
-    expect(calls).toEqual([{ amountCents: 875 }])
-    expect(wrapper.text()).toContain('Compensation confirmée')
+    expect(calls).toEqual([{ refreshReservationId: '7881ff35-87ed-4919-8c61-acba7380cb85' }])
+    expect(wrapper.text()).toContain(nextLabel)
     expect(wrapper.text()).toContain('Référence re_test')
     wrapper.unmount()
   })
