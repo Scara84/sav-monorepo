@@ -84,8 +84,9 @@ const voucherSnapshot = z.object({
 const refundSnapshot = voucherSnapshot.omit({ code: true }).extend({
   refundReference: z.string().regex(/^re_[A-Za-z0-9_]+$/),
   confirmedAt: z.string().datetime({ offset: true }),
-  testMode: z.literal(true),
-})
+  testMode: z.boolean(),
+  manual: z.literal(true).optional(),
+}).refine(data => data.testMode || data.manual === true)
 
 const BATCH_LIMIT = 100
 const CONCURRENCY = 5

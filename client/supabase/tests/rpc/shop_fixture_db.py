@@ -9,7 +9,7 @@ BIN = Path(shutil.which("initdb")).parent
 
 
 @contextmanager
-def disposable_database(directory):
+def disposable_database(directory, *, before_migration=None):
     # No inherited libpq settings, user startup files, credentials or TCP listeners.
     env = {"HOME": directory, "PATH": f"{BIN}:/usr/bin:/bin", "LC_ALL": "C",
            "PGOPTIONS": "-c statement_timeout=8000"}
@@ -31,6 +31,8 @@ def disposable_database(directory):
 
         sql("CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS")
         for migration in sorted((HERE.parents[1] / "migrations").glob("*.sql")):
+            if migration.name == before_migration:
+                break
             result = subprocess.run([*psql, "-f", migration], env=env, text=True, capture_output=True)
             if result.returncode:
                 raise RuntimeError(result.stderr)

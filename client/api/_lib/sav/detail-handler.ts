@@ -1,7 +1,7 @@
 import { withRateLimit } from '../middleware/with-rate-limit'
 import { ensureRequestId } from '../request-id'
 import { sendError } from '../errors'
-import { stripeRefundAvailable } from '../shop-compensation/refund-handler'
+import { manualRefundTestMode, stripeRefundAvailable } from '../shop-compensation/refund-handler'
 import { shopCodeConnector } from '../shop-compensation/connector'
 import { logger } from '../logger'
 import { supabaseAdmin } from '../clients/supabase-admin'
@@ -365,13 +365,16 @@ function buildCoreHandler(savId: number): ApiHandler {
       const sav = projectSav(savResult.value.data as unknown as Record<string, unknown>)
       if (sav.invoiceSource === 'prestashop') {
         sav.shopCodeAvailable = Boolean(shopCodeConnector())
-        sav.stripeRefundAvailable = stripeRefundAvailable()
+        sav.manualRefundTestMode = manualRefundTestMode()
         try {
-          const { data, error } = await admin.rpc('get_shop_compensation', { p_sav_id: savId })
-          if (error) throw error
+          const { data: detail, error } = await admin.rpc('get_shop_compensation_detail', { p_sav_id: savId })
+          if (error || !detail) throw new Error('Données de compensation indisponibles')
+          const data = detail.operation
+          sav.refundOrderEmailKnown = detail.order_email_known === true
+          sav.stripeRefundAvailable = sav.refundOrderEmailKnown
           if (data?.mode === 'stripe_refund' && data.external_reference &&
               ['confirmed', 'pending', 'needs_action'].includes(data.status)) {
-            sav.stripeRefundAvailable = stripeRefundAvailable(true)
+            sav.stripeRefundAvailable = Boolean(data.stripe_attempted_at) && stripeRefundAvailable()
           }
           sav.compensation = data && {
             reservationId: data.id,
@@ -381,7 +384,9 @@ function buildCoreHandler(savId: number): ApiHandler {
             externalReference: data.external_reference,
             ...(data.refund_blocks_closure === true && { refundBlocksClosure: true }),
             ...(data.mode === 'stripe_refund' && {
-              refundDocumentReady: data.status === 'confirmed' && Boolean(data.stripe_attempted_at)
+              manualRefund: data.manual_test_mode != null,
+              deliveryStatus: data.manual_delivery_status,
+              refundDocumentReady: data.status === 'confirmed' && (data.manual_test_mode != null || Boolean(data.stripe_attempted_at))
                 && /^re_[A-Za-z0-9_]+$/.test(data.external_reference ?? ''),
             }),
           }

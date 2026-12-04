@@ -70,6 +70,8 @@ export interface SavDetailFile {
 }
 
 export interface SavDetailSav {
+  refundOrderEmailKnown?: boolean
+  manualRefundTestMode?: boolean
   stripeRefundAvailable?: boolean
   shopCodeAvailable?: boolean
   compensation?: {
@@ -78,6 +80,8 @@ export interface SavDetailSav {
     amountCents: number
     status: 'reserved' | 'pending' | 'needs_action' | 'confirmed' | 'refused' | 'failed'
     refundBlocksClosure?: boolean
+    manualRefund?: boolean
+    deliveryStatus?: string
     refundDocumentReady?: boolean
     externalReference: string | null
   } | { status: 'unavailable' } | null

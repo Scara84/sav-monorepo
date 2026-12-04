@@ -1,17 +1,17 @@
-# Raccorder la compensation SAV en recette
+# Compenser un SAV boutique
 
-Installer le module `savvouchers` sur une boutique de test. Utiliser trois connexions distinctes pour le lecteur de factures existant, la création de bons et la lecture du paiement d’origine. Les URL ci-dessous désignent des relais HTTP sur la boucle locale du serveur SAV. L’intégration qui héberge le relais assure l’authentification auprès du prestataire. Le navigateur et le serveur SAV ne reçoivent aucune clé prestataire.
+## Remboursement manuel
 
-| Paramètre du serveur SAV | Opération du relais |
-|---|---|
-| `SHOP_CODE_CONNECTOR_URL` | Transmettre le POST JSON à la ressource PrestaShop `sav_vouchers` et restituer son statut et son JSON. Accorder uniquement le POST sur cette ressource. |
-| `SHOP_PAYMENT_CONNECTOR_URL` | Traduire le GET avec `?invoice_ref=%23IN000005` en GET PrestaShop `/api/sav_original_payments/IN000005?output_format=JSON`. Valider la forme de la référence et conserver le statut et le JSON. Accorder uniquement le GET sur cette ressource. |
-| `STRIPE_TEST_CONNECTOR_URL` | URL de base d’un relais rattaché à une sandbox Stripe. Il doit lire les charges, intentions de paiement et remboursements et créer des remboursements. |
+Le gestionnaire assigné ou un administrateur ouvre le paiement d’origine dans Stripe, vérifie la commande et le montant TTC arbitré, puis effectue le remboursement. Quand Stripe affiche le remboursement comme réussi, l’opérateur copie sa référence `re_…` dans le SAV et atteste le montant affiché. La confirmation valide le dossier et déclenche l’envoi du justificatif PDF à l’adresse de commande. La clôture est disponible après remise au serveur de courrier.
 
-Le relais Stripe doit répondre avec l’en-tête `X-SAV-Stripe-Projection: refund-test-v1` et projeter uniquement les champs utilisés par le [client de remboursement](../../client/api/_lib/shop-compensation/stripe-refund-client.ts). Les données brutes Stripe peuvent contenir des secrets client. Pour les métadonnées, transmettre seulement `id_cart`, `id_order`, `order_reference` et `sav_operation_id`. Conserver les identifiants, montants en centimes, devises, états, pagination et marqueurs de mode test. Le POST `/v1/refunds` doit transmettre sans modification la clé d’idempotence, le montant, la charge et la métadonnée de réservation. Les permissions Stripe nécessaires portent sur les paiements et remboursements du seul environnement de test.
+Sur Vercel, conserver le mode de recette par défaut pour les essais. Les PDF et les courriels y portent la mention de simulation. Pour un environnement où les opérateurs attestent des remboursements réels, la variable serveur `SHOP_MANUAL_REFUND_MODE=live` active les justificatifs réels. La confirmation manuelle utilise la base du SAV et la messagerie transactionnelle du projet. Elle fonctionne sans clé Stripe, sans n8n et sans connexion au paiement PrestaShop.
 
-Pour actualiser un remboursement connu, le relais doit aussi servir les GET projetés de la charge et du remboursement à partir de leurs identifiants. Le gestionnaire peut actualiser un remboursement déjà confirmé si la banque renvoie ensuite les fonds. Cette action relit la référence conservée dans le dossier.
+Pour un ancien dossier dont l’adresse de commande ne peut pas être établie, la fiche signale l’inéligibilité avant la confirmation. Si la messagerie est temporairement indisponible après confirmation, le dossier reste validé. Utiliser **Actualiser l’envoi** pour consulter son état après la reprise.
 
-Après une erreur de transport, le SAV conserve la réservation. Un relais capable de fermer durablement une clé sans création peut retourner le certificat `SAV_STRIPE_REFUND_NOT_CREATED` avec `operation_id`, `charge`, `amount`, `currency: eur` et `livemode: false`. Cette preuve est acceptée sur un POST refusé avec HTTP 400 ou, après 23 heures, par lecture de `GET /sav-refund-closures/{operation_id}` avec HTTP 200. Une absence momentanée dans la liste des remboursements ne prouve pas cette fermeture. En l’absence de preuve, le montant reste réservé et la reprise continue de rechercher une référence existante.
+## Bons de réduction
 
-Le dépôt fournit le module boutique et le client SAV. La recette intégrée utilise des relais locaux jetables. Le raccordement à la sandbox requiert une intégration autorisée qui respecte ce contrat et un hébergement permettant au SAV de joindre les relais. Vérifier la référence du remboursement sur le paiement Stripe de test avant toute mise en service.
+Installer le module `savvouchers` sur la boutique de recette. Le lecteur de factures et la création de bons utilisent des autorisations distinctes. `SHOP_CODE_CONNECTOR_URL` désigne le relais local qui transmet le POST JSON à la ressource PrestaShop `sav_vouchers` et restitue son statut et son JSON. Accorder uniquement le POST sur cette ressource pour cette connexion.
+
+## Anciens remboursements automatiques de test
+
+La fiche conserve le suivi des opérations déjà enregistrées. Pour actualiser un état historique disposant d’une référence Stripe, `STRIPE_TEST_CONNECTOR_URL` peut pointer vers le relais local de la sandbox d’origine. Ce parcours relit la charge et le remboursement ; le relais renvoie les champs prévus par le client et l’en-tête `X-SAV-Stripe-Projection: refund-test-v1`. Une opération historique au résultat incertain doit être rapprochée avant de choisir une autre compensation.

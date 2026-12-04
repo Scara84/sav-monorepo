@@ -205,6 +205,10 @@ function mapRpcError(
     })
     return
   }
+  if (code === 'SHOP_REFUND_DELIVERY_PENDING') {
+    sendError(res, 'BUSINESS_RULE', 'La clôture sera disponible après l’envoi du justificatif de remboursement.', requestId, { code })
+    return
+  }
   if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
     sendError(res, 'BUSINESS_RULE', 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.', requestId, { code })
     return

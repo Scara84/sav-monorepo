@@ -349,9 +349,26 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     wrapper.unmount()
   })
 
+  it('bloque le formulaire quand l’arbitrage dépasse les lignes facturées', async () => {
+    globalThis.fetch = vi.fn(async input => String(input).includes('/api/auth/me')
+      ? jsonResponse(200, ME_RESPONSE) : jsonResponse(200, makeSavPayload({
+        status: 'in_progress', invoiceSource: 'prestashop', stripeRefundAvailable: true,
+        lines: [{ id: 1, position: 1, qtyRequested: 2, unitRequested: 'piece', qtyInvoiced: 1,
+          unitInvoiced: 'piece', qtyArbitrated: 2, unitArbitrated: 'piece', unitPriceTtcCents: 500,
+          vatRateBpSnapshot: 0, creditCoefficient: 1, creditAmountCents: 1000, validationStatus: 'ok' }],
+      })))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Revoyez l’arbitrage')
+    expect(wrapper.find('input[placeholder="re_…"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it.each([
     ['shop-code', 'Émettre un code boutique'],
-    ['stripe-refund', 'Rembourser sur Stripe'],
+    ['stripe-refund', 'Confirmer le remboursement'],
   ])('demande confirmation avant le premier envoi et avant un nouvel essai %s', async (endpoint, label) => {
     const previous = '7881ff35-87ed-4919-8c61-acba7380cb85'
     const confirmDialog = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
@@ -380,15 +397,23 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
       await wrapper.findAll('button').find(btn => btn.text() === label)!.trigger('click')
       await flushPromises()
     }
+    const manual = endpoint === 'stripe-refund'
+    if (manual) {
+      expect(wrapper.findAll('button').find(btn => btn.text() === label)?.attributes('disabled')).toBeDefined()
+      await wrapper.get('input[placeholder="re_…"]').setValue('re_test')
+      await wrapper.get('[data-testid="refund-attested"]').setValue(true)
+      await flushPromises()
+    }
+    const meta = manual ? { refundReference: 're_test', attested: true } : {}
     await click()
     expect(calls).toEqual([])
     await click()
-    expect(calls).toEqual([{ amountCents: 500 }])
+    expect(calls).toEqual([{ amountCents: 500, ...meta }])
     await click()
     expect(confirmDialog).toHaveBeenLastCalledWith(expect.stringContaining('nouvelle tentative'))
     expect(calls).toHaveLength(1)
     await click()
-    expect(calls[1]).toEqual({ amountCents: 500, expectedPreviousReservationId: previous })
+    expect(calls[1]).toEqual({ amountCents: 500, expectedPreviousReservationId: previous, ...meta })
     wrapper.unmount()
   })
 

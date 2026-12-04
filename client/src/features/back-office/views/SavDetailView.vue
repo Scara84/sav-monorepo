@@ -444,15 +444,34 @@ const {
 const isOperator = computed(() => currentUser.value?.type === 'operator')
 type ShopMode = 'shop_code' | 'stripe_refund'
 const submittingCompensation = ref(false)
+const refundReference = ref('')
+const refundAttested = ref(false)
+const validAttestation = computed(() => refundAttested.value && /^re_[A-Za-z0-9_]+$/.test(refundReference.value))
+watch(savId, () => {
+  refundReference.value = ''
+  refundAttested.value = false
+})
 const mayChooseCompensation = computed(() => isOperator.value && (
   currentUser.value?.role === 'admin' || (currentUser.value?.role === 'sav-operator' && currentUser.value.sub === sav.value?.assignedTo)
 ))
 const knownRefund = computed(() => {
   const op = sav.value?.compensation
   return op && op.status !== 'unavailable' && op.mode === 'stripe_refund'
-    && ['pending', 'confirmed', 'needs_action'].includes(op.status) && op.externalReference && op.reservationId
+    && !op.manualRefund && ['pending', 'confirmed', 'needs_action'].includes(op.status) && op.externalReference && op.reservationId
     ? op : null
 })
+const invoiceLimitCents = computed(() => (sav.value?.lines ?? []).reduce((total, line) =>
+  total + Math.round((line.qtyInvoiced ?? 0) * (line.unitPriceTtcCents ?? 0)), 0))
+const refundAmountCents = computed(() => {
+  let total = 0
+  for (const line of sav.value?.lines ?? []) {
+    if (line.validationStatus !== 'ok' || line.qtyArbitrated == null ||
+      line.creditAmountCents == null || line.vatRateBpSnapshot == null) return 0
+    total += line.creditAmountCents + Math.round(line.creditAmountCents * line.vatRateBpSnapshot / 10000)
+  }
+  return total
+})
+const exceedsInvoiceLimit = computed(() => refundAmountCents.value > invoiceLimitCents.value)
 function maySubmitCompensation(mode: ShopMode): boolean {
   const dossier = sav.value
   if (!dossier || !isShopInvoice.value || !mayChooseCompensation.value) return false
@@ -460,11 +479,12 @@ function maySubmitCompensation(mode: ShopMode): boolean {
   const operation = dossier.compensation
   if (operation?.status === 'unavailable') return false
   if (operation && operation.status !== 'refused' && operation.status !== 'failed') {
-    return (operation.status === 'reserved' || Boolean(knownRefund.value)) && operation.mode === mode
+    return ((mode === 'shop_code' && operation.status === 'reserved') || Boolean(knownRefund.value)) && operation.mode === mode
   }
+  if (mode === 'stripe_refund' && (dossier.status !== 'in_progress' || exceedsInvoiceLimit.value)) return false
   if (operation && !operation.reservationId) return false
   return ['in_progress', 'validated'].includes(dossier.status) && canValidate.value &&
-    !preview.anyLineBlocking.value && preview.totalTtcCents.value > 0 && !creditNote.value && !creditNoteDegraded.value
+    (mode === 'stripe_refund' ? refundAmountCents.value > 0 : !preview.anyLineBlocking.value && preview.totalTtcCents.value > 0) && !creditNote.value && !creditNoteDegraded.value
 }
 const canIssueShopCode = computed(() => maySubmitCompensation('shop_code'))
 const canRefund = computed(() => maySubmitCompensation('stripe_refund'))
@@ -480,24 +500,25 @@ async function submitCompensation(mode: ShopMode): Promise<void> {
   const tracking = knownRefund.value
   const resume = current?.status === 'reserved' ? current : tracking
   const retryId = current?.status === 'refused' || current?.status === 'failed' ? current.reservationId : undefined
-  const amountCents = resume ? resume.amountCents : preview.totalTtcCents.value
   const isCode = mode === 'shop_code'
+  const amountCents = resume?.amountCents ?? (isCode ? preview.totalTtcCents.value : refundAmountCents.value)
   const label = isCode ? 'le code boutique' : 'le remboursement Stripe'
   const prompt = retryId
     ? `La tentative précédente a échoué. Confirmer une nouvelle tentative pour ${label} de ${formatEur(amountCents)} TTC ?`
     : `Confirmer ${label} de ${formatEur(amountCents)} TTC pour ce dossier ?`
+  if (!isCode && !tracking && !validAttestation.value) return
   if (!tracking && !window.confirm(prompt)) return
   submittingCompensation.value = true
   try {
     const endpoint = isCode ? 'shop-code' : 'stripe-refund'
     const response = await fetch(`/api/sav/${id}/${endpoint}`, {
       method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(tracking ? { refreshReservationId: tracking.reservationId } : { amountCents, expectedPreviousReservationId: retryId }), signal: AbortSignal.timeout(25_000),
+      body: JSON.stringify(tracking ? { refreshReservationId: tracking.reservationId } : { amountCents, expectedPreviousReservationId: retryId, ...(!isCode && { refundReference: refundReference.value, attested: true }) }), signal: AbortSignal.timeout(25_000),
     })
     const result = await response.json()
     if (savId.value !== id) return
     toastMessage.value = response.ok
-      ? (isCode ? 'Code boutique disponible sur la fiche.' : 'Suivi du remboursement actualisé.')
+      ? (isCode ? 'Code boutique disponible sur la fiche.' : tracking ? 'Suivi du remboursement actualisé.' : 'Remboursement confirmé et dossier validé.')
       : result.error?.message ?? 'Compensation non confirmée.'
   } catch {
     if (savId.value === id) toastMessage.value = 'Réponse interrompue. Vérifiez le suivi avant de reprendre.'
@@ -596,6 +617,11 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
         opts.onLinesBlocked?.()
         return false
       }
+      if (code === 'SHOP_REFUND_DELIVERY_PENDING') {
+        await refresh()
+        toastMessage.value = 'La clôture sera disponible après l’envoi du justificatif de remboursement.'
+        return false
+      }
       if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
         await refresh()
         toastMessage.value = 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.'
@@ -683,7 +709,12 @@ const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
 const failedRefundBlocksClosure = computed(() => isShopInvoice.value && sav.value?.status === 'validated'
   && sav.value.compensation?.status !== 'unavailable' && sav.value.compensation?.refundBlocksClosure === true)
-const showCloseButton = computed(() => !compensationInProgress.value && !failedRefundBlocksClosure.value && allowsTransition('closed'))
+const manualDelivery = computed(() => {
+  const operation = sav.value?.compensation
+  return operation?.status === 'confirmed' && operation.manualRefund ? operation.deliveryStatus ?? 'unavailable' : null
+})
+const waitingForDelivery = computed(() => manualDelivery.value !== null && manualDelivery.value !== 'sent')
+const showCloseButton = computed(() => !waitingForDelivery.value && !compensationInProgress.value && !failedRefundBlocksClosure.value && allowsTransition('closed'))
 const showCancelButton = computed(() => !compensationInProgress.value && allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
@@ -1598,9 +1629,30 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
               <dd v-if="!canIssueShopCode">Code de réduction indisponible</dd>
               <dd v-if="!canRefund">Remboursement indisponible</dd>
             </template>
+            <dd v-if="sav.refundOrderEmailKnown === false && sav.status === 'in_progress' && !sav.compensation">
+              L’adresse de la commande est inconnue. Vérifiez le dossier avant tout remboursement dans Stripe.
+            </dd>
+            <dd v-if="exceedsInvoiceLimit && sav.status === 'in_progress' && !knownRefund">
+              Le montant arbitré dépasse le total facturé des lignes ({{ formatEur(invoiceLimitCents) }} TTC).
+              Revoyez l’arbitrage avant d’effectuer le remboursement dans Stripe.
+            </dd>
+            <dd v-if="manualDelivery">
+              {{ manualDelivery === 'sent' ? 'Justificatif PDF envoyé à l’adresse de la commande.' :
+                manualDelivery === 'pending' ? 'Justificatif PDF en attente d’envoi.' : 'Envoi du justificatif PDF en échec ou indisponible.' }}
+              <button v-if="waitingForDelivery" type="button" class="workflow-btn" @click="refresh()">Actualiser l’envoi</button>
+            </dd>
             <dd v-if="canRefund">
-              <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('stripe_refund')">
-                {{ knownRefund ? 'Actualiser le remboursement' : sav.compensation?.status === 'reserved' ? 'Reprendre le remboursement' : 'Rembourser sur Stripe' }}
+              <template v-if="!knownRefund">
+                <p>Facture {{ sav.invoiceRef }} · dossier {{ sav.reference }}</p>
+                <p>{{ sav.manualRefundTestMode === false ? 'Mode réel · Le client recevra un justificatif de remboursement.' : 'Mode test · Le justificatif envoyé au client indiquera une simulation.' }}</p>
+                <p>Montant du remboursement effectué dans Stripe : {{ formatEur(refundAmountCents) }} TTC</p>
+                <label>Référence du remboursement Stripe
+                  <input v-model.trim="refundReference" maxlength="255" placeholder="re_…" autocomplete="off">
+                </label>
+                <label><input v-model="refundAttested" type="checkbox" data-testid="refund-attested"> J’atteste que ce montant a été remboursé avec succès dans Stripe pour cette commande.</label>
+              </template>
+              <button type="button" class="workflow-btn" :disabled="submittingCompensation || (!knownRefund && !validAttestation)" @click="submitCompensation('stripe_refund')">
+                {{ knownRefund ? 'Actualiser le remboursement' : 'Confirmer le remboursement' }}
               </button>
             </dd>
             <dd v-if="canIssueShopCode">

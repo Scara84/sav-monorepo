@@ -1,20 +1,19 @@
+import { waitUntilOrVoid } from '../pdf/wait-until'
+import { runRetryEmails } from '../cron-runners/retry-emails'
 import { z } from 'zod'
 import { supabaseAdmin } from '../clients/supabase-admin'
 import { sendError } from '../errors'
 import { withRateLimit } from '../middleware/with-rate-limit'
 import { ensureRequestId } from '../request-id'
 import type { ApiHandler, ApiResponse } from '../types'
-import { CertifiedRefundRefusal, createRefund, PaymentRefusal, readCharge, readKnownRefund, reconcile, refundConnectors, refundStatus, stripeTestEndpoint, resolveCharge, resolveNativePayment } from './stripe-refund-client'
+import { readKnownRefund, refundStatus, stripeTestEndpoint } from './stripe-refund-client'
 
 const requestBody = z.object({
-  amountCents: z.number().int().positive().safe(), expectedPreviousReservationId: z.string().uuid().optional(),
+  amountCents: z.number().int().positive().safe(),
+  refundReference: z.string().max(255).regex(/^re_[A-Za-z0-9_]+$/),
+  attested: z.literal(true),
+  expectedPreviousReservationId: z.string().uuid().optional(),
 }).strict()
-const reservation = z.object({
-  id: z.string().uuid(), mode: z.literal('stripe_refund'), status: z.enum(['reserved', 'pending', 'needs_action', 'confirmed', 'failed', 'refused']),
-  amount_cents: z.number().int().positive().safe(), invoice_ref: z.string(), beneficiary_email: z.string().email(),
-  stripe_charge_id: z.string().nullable(), stripe_attempted_at: z.string().nullable(),
-  external_reference: z.string().regex(/^re_[A-Za-z0-9_]+$/).nullable(),
-})
 const observed = z.object({
   status: z.enum(['pending', 'needs_action', 'confirmed', 'failed']), external_reference: z.string().regex(/^re_[A-Za-z0-9_]+$/),
 })
@@ -26,11 +25,15 @@ const trackable = z.object({
   observation_version: z.number().int().nonnegative().safe(),
 })
 
-export function stripeRefundAvailable(knownRefund = false) {
-  return knownRefund ? stripeTestEndpoint() !== null : refundConnectors() !== null
+export function manualRefundTestMode() {
+  return process.env.SHOP_MANUAL_REFUND_MODE !== 'live'
 }
 
-async function refreshKnownRefund(savId: number, actorId: number, id: string, res: ApiResponse, requestId: string, expectedReference?: string) {
+export function stripeRefundAvailable() {
+  return stripeTestEndpoint() !== null
+}
+
+async function refreshKnownRefund(savId: number, actorId: number, id: string, res: ApiResponse, requestId: string) {
   const stripe = stripeTestEndpoint()
   if (!stripe) return sendError(res, 'DEPENDENCY_DOWN', 'Connexion au suivi Stripe indisponible.', requestId)
   const admin = supabaseAdmin()
@@ -42,7 +45,6 @@ async function refreshKnownRefund(savId: number, actorId: number, id: string, re
     if (snapshot.error?.message === 'SHOP_STRIPE_NOT_TRACKABLE') return sendError(res, 'CONFLICT', 'Ce remboursement ne peut plus être actualisé.', requestId)
     if (snapshot.error) throw snapshot.error
     const saved = trackable.parse(snapshot.data)
-    if (expectedReference && saved.external_reference !== expectedReference) throw new Error('Référence de réservation incohérente')
     if (saved.id !== id || saved.sav_id !== savId) throw new Error('Dossier de remboursement incohérent')
     const refund = await readKnownRefund(stripe, saved.stripe_charge_id, id, saved.amount_cents, saved.external_reference)
     const result = await admin.rpc('reconcile_shop_stripe_refund', {
@@ -77,89 +79,28 @@ export function stripeRefundHandler(savId: number): ApiHandler {
       }
     }
     const input = requestBody.safeParse(req.body)
-    if (!input.success) return sendError(res, 'VALIDATION_FAILED', 'Montant TTC invalide.', requestId)
-    const connectors = refundConnectors()
-    if (!connectors) return sendError(res, 'DEPENDENCY_DOWN', 'Connexion au remboursement de test indisponible.', requestId)
-
+    if (!input.success) return sendError(res, 'VALIDATION_FAILED', 'Référence, montant TTC et attestation du remboursement requis.', requestId)
     try {
-      const admin = supabaseAdmin()
-      const reserved = await admin.rpc('reserve_shop_compensation', {
-        p_sav_id: savId, p_mode: 'stripe_refund', p_amount_cents: input.data.amountCents, p_actor_operator_id: actor.sub,
-        ...(input.data.expectedPreviousReservationId && { p_expected_previous_reservation_id: input.data.expectedPreviousReservationId }),
+      const { data, error } = await supabaseAdmin().rpc('confirm_manual_shop_refund', {
+        p_sav_id: savId, p_actor_operator_id: actor.sub, p_amount_cents: input.data.amountCents,
+        p_reference: input.data.refundReference, p_test_mode: manualRefundTestMode(),
+        p_expected_previous_reservation_id: input.data.expectedPreviousReservationId ?? null,
       })
-      if (reserved.error) {
-        const code = reserved.error.message
-        if (code === 'SHOP_COMPENSATION_FORBIDDEN') return sendError(res, 'FORBIDDEN', 'Action réservée au gestionnaire assigné ou à un administrateur.', requestId)
-        if (code === 'SHOP_COMPENSATION_CONFLICT') return sendError(res, 'CONFLICT', 'Le suivi de la compensation a changé. Rechargez la fiche avant de confirmer.', requestId)
-        if (['SHOP_COMPENSATION_SOURCE', 'SHOP_COMPENSATION_INELIGIBLE', 'SHOP_COMPENSATION_LINES_INVALID', 'SHOP_COMPENSATION_AMOUNT_MISMATCH'].includes(code)) {
-          return sendError(res, 'BUSINESS_RULE', 'Le dossier ou le montant ne permet plus ce remboursement.', requestId)
-        }
-        throw reserved.error
-      }
-      const op = reservation.parse(reserved.data)
-      if (op.amount_cents !== input.data.amountCents) throw new Error('Montant de réservation incohérent')
-      if (op.status === 'pending' || op.status === 'needs_action') {
-        if (!op.external_reference) throw new Error('Référence du remboursement manquante')
-        return await refreshKnownRefund(savId, actor.sub, op.id, res, requestId, op.external_reference)
-      }
-      if (op.status === 'confirmed' || (op.status === 'failed' && op.external_reference)) {
-        const result = observed.parse(op)
-        return res.status(200).json({ status: result.status, reference: result.external_reference })
-      }
-      if (op.status === 'refused' || op.status === 'failed') return sendError(res, 'BUSINESS_RULE', 'Remboursement refusé.', requestId)
-      try {
-        const charge = op.stripe_charge_id ? await readCharge(connectors.stripe, op.stripe_charge_id)
-          : await resolveCharge(connectors.stripe,
-            await resolveNativePayment(connectors.resolver, op.invoice_ref, op.beneficiary_email), op.beneficiary_email)
-        const history = await reconcile(connectors.stripe, charge, op.id, op.amount_cents, op.external_reference)
-        const available = charge.paid && charge.captured && charge.status === 'succeeded' && history.available >= op.amount_cents
-        if (!history.match && !available && !op.stripe_charge_id) {
-          throw new PaymentRefusal('Le montant disponible sur le paiement d’origine est insuffisant.')
-        }
-        let startedAt = op.stripe_attempted_at
-        if (!op.stripe_charge_id) {
-          const start = await admin.rpc('start_shop_stripe_refund', { p_reservation_id: op.id, p_charge_id: charge.id })
-          if (start.error || start.data?.stripe_charge_id !== charge.id) throw new Error('Paiement non épinglé')
-          if (start.data.status === 'confirmed' || (start.data.status === 'failed' && start.data.external_reference)) {
-            const result = observed.parse(start.data)
-            return res.status(200).json({ status: result.status, reference: result.external_reference })
-          }
-          if (start.data.status === 'refused' || start.data.status === 'failed') {
-            return sendError(res, 'BUSINESS_RULE', 'Le remboursement a été définitivement refusé.', requestId)
-          }
-          if (start.data.external_reference && start.data.external_reference !== history.match?.id) {
-            throw new Error('Une observation plus récente doit être rapprochée')
-          }
-          startedAt = start.data.stripe_attempted_at
-        }
-        if (!startedAt) throw new Error('Tentative non datée')
-        const refund = history.match ?? await createRefund(connectors.stripe, charge.id, op.id, op.amount_cents, startedAt, available)
-        const status = refundStatus(refund)
-        const observation = await admin.rpc('observe_shop_stripe_refund', {
-          p_reservation_id: op.id, p_charge_id: charge.id, p_external_reference: refund.id, p_status: status,
-        })
-        if (observation.error) throw observation.error
-        const result = observed.parse(observation.data)
-        if (result.external_reference !== refund.id) throw new Error('Référence de remboursement incohérente')
-        return res.status(200).json({ status: result.status, reference: result.external_reference })
-      } catch (error) {
-        if (error instanceof CertifiedRefundRefusal) {
-          const refusal = await admin.rpc('refuse_attempted_shop_stripe_refund', {
-            p_reservation_id: op.id, p_charge_id: error.charge,
-          })
-          if (!refusal.error && ['failed', 'refused'].includes(refusal.data?.status)) {
-            return sendError(res, 'BUSINESS_RULE', error.message, requestId)
-          }
-        }
-        if (error instanceof PaymentRefusal && !op.stripe_charge_id) {
-          // SQL refuses to release if another request pinned the charge after our read.
-          const refusal = await admin.rpc('refuse_unattempted_shop_stripe_refund', { p_reservation_id: op.id })
-          if (!refusal.error && refusal.data?.status === 'refused') return sendError(res, 'BUSINESS_RULE', error.message, requestId)
+      if (error) {
+        if (error.message === 'SHOP_COMPENSATION_FORBIDDEN') return sendError(res, 'FORBIDDEN', 'Action réservée au gestionnaire assigné ou à un administrateur.', requestId)
+        if (error.message === 'SHOP_REFUND_ORDER_EMAIL_UNKNOWN') return sendError(res, 'BUSINESS_RULE', 'Adresse de commande non vérifiable pour ce dossier. Le justificatif ne peut pas être envoyé.', requestId)
+        if (error.message === 'SHOP_COMPENSATION_CONFLICT') return sendError(res, 'CONFLICT', 'Référence déjà utilisée ou compensation incompatible. Rechargez la fiche.', requestId)
+        if (['SHOP_COMPENSATION_SOURCE', 'SHOP_COMPENSATION_INELIGIBLE', 'SHOP_COMPENSATION_LINES_INVALID', 'SHOP_COMPENSATION_AMOUNT_MISMATCH'].includes(error.message)) {
+          return sendError(res, 'BUSINESS_RULE', 'Vérifiez les lignes arbitrées, le montant facturé et le destinataire du dossier.', requestId)
         }
         throw error
       }
+      const result = observed.parse(data)
+      if (result.status !== 'confirmed' || result.external_reference !== input.data.refundReference) throw new Error('Confirmation incohérente')
+      waitUntilOrVoid(runRetryEmails({ requestId, savId }).catch(() => undefined))
+      return res.status(200).json({ status: result.status, reference: result.external_reference })
     } catch {
-      return sendError(res, 'DEPENDENCY_DOWN', 'Résultat du remboursement incertain. Reprenez la même opération pour le vérifier.', requestId)
+      return sendError(res, 'DEPENDENCY_DOWN', 'Confirmation indisponible. Rechargez la fiche avant de reprendre.', requestId)
     }
   })
 }

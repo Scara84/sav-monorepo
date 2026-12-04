@@ -659,6 +659,16 @@ describe('Justificatif du remboursement Stripe', () => {
     expect(state.attachmentResolverCalls).toEqual([])
   })
 
+  it('joint le PDF réel pour une confirmation manuelle en production', async () => {
+    const data = { ...snapshot, testMode: false, manual: true }
+    state.outboxRows[0]!.template_data = data
+    vi.mocked(renderShopRefundPdf).mockResolvedValueOnce(Buffer.from('%PDF-test'))
+    expect(await runRetryEmails({ requestId: 'manuel', savId: 12 })).toMatchObject({ sent: 1 })
+    expect(renderShopRefundPdf).toHaveBeenCalledWith(data)
+    expect(state.sendMailCalls).toMatchObject([{ to: snapshot.beneficiaryEmail,
+      subject: expect.stringContaining('Justificatif'), html: expect.stringContaining('dépend de votre banque') }])
+  })
+
   it('interrompt la remise si Stripe retire la confirmation pendant la génération', async () => {
     vi.mocked(renderShopRefundPdf).mockImplementationOnce(async () => {
       state.outboxRows[0]!.status = 'cancelled'

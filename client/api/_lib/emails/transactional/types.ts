@@ -17,6 +17,8 @@ export interface TransactionalEmailOutput {
  * cancelled). Posée par RPC `transition_sav_status` migration 6.6.
  */
 export interface TransitionEmailData {
+  testMode?: boolean
+  manual?: boolean
   savReference?: string
   savId?: number
   memberId?: number

@@ -10,7 +10,9 @@ from shop_fixture_db import HERE, disposable_database
 
 
 def run_suite(directory):
-    with disposable_database(directory) as (env, psql, run, sql):
+    # Exercise historical automatic dispatch using the schema that permitted it.
+    manual_migration = "20261204120000_manual_shop_refund.sql"
+    with disposable_database(directory, before_migration=manual_migration) as (env, psql, run, sql):
         run(*psql, "-f", HERE / "shop_compensation.test.sql")
         run(*psql, "-f", HERE / "shop_voucher_notification.test.sql")
         run(*psql, "-f", HERE / "shop_refund_notification.test.sql")
@@ -160,6 +162,9 @@ def run_suite(directory):
                 sql(f"SET ROLE service_role; SELECT confirm_shop_compensation('{reservation_id}', '{ref}')")
             assert sql(retry + "->>'external_reference'") == ref
             print(f"{first} + {second}: serialization, replay and reference recovery passed")
+
+        run(*psql, "-f", HERE.parents[1] / "migrations" / manual_migration)
+        run(*psql, "-f", HERE / "manual_shop_refund.test.sql")
 
 
 if __name__ == "__main__":

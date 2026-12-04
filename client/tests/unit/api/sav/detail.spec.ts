@@ -105,10 +105,10 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       return {}
     },
     rpc: (fn: string, args: { p_sav_id?: number }) => {
-      if (fn === 'get_shop_compensation' && args.p_sav_id === 1) {
+      if (fn === 'get_shop_compensation_detail' && args.p_sav_id === 1) {
         if (db.compensationReadError) throw new Error('fixture: unavailable')
         return Promise.resolve({
-          data: db.compensation,
+          data: { operation: db.compensation, order_email_known: true },
           error: null,
         })
       }
@@ -290,7 +290,7 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     const initial = mockRes()
     await handler(req('1'), initial)
     expect(initial.statusCode).toBe(200)
-    expect(initial.jsonBody).toMatchObject({ data: { sav: { stripeRefundAvailable: false } } })
+    expect(initial.jsonBody).toMatchObject({ data: { sav: { stripeRefundAvailable: true } } })
 
     db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'stripe_refund',
       status: 'confirmed', amount_cents: 875, external_reference: 're_manual' }
