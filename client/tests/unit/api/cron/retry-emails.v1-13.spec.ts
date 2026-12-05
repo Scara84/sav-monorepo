@@ -639,6 +639,8 @@ describe('Notification du bon boutique', () => {
 
 describe('Justificatif du remboursement Stripe', () => {
   const snapshot = { savId: 12, memberId: 100, savReference: 'SAV-2026-00123', refundReference: 're_test',
+    invoiceReference: '#FA000741', lines: [{ name: 'Article', code: 'A', quantity: 1, unit: 'piece',
+      unitNetCents: 4329, coefficient: 1, netCents: 4329, rateBp: 550, taxCents: 238 }],
     totalAmountCents: 4567, beneficiaryEmail: 'fixture@example.test', testMode: true, confirmedAt: '2026-12-03T08:30:00+00:00' }
   beforeEach(() => {
     resetState()
@@ -665,6 +667,8 @@ describe('Justificatif du remboursement Stripe', () => {
     vi.mocked(renderShopRefundPdf).mockResolvedValueOnce(Buffer.from('%PDF-test'))
     expect(await runRetryEmails({ requestId: 'manuel', savId: 12 })).toMatchObject({ sent: 1 })
     expect(renderShopRefundPdf).toHaveBeenCalledWith(data)
+    expect(state.sendMailCalls[0]?.html).toContain('Article / A')
+    expect(state.sendMailCalls[0]?.html).toContain('TVA 5,5 %')
     expect(state.sendMailCalls).toMatchObject([{ to: snapshot.beneficiaryEmail,
       subject: expect.stringContaining('Justificatif'), html: expect.stringContaining('dépend de votre banque') }])
   })

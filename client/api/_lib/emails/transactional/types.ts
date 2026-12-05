@@ -16,7 +16,21 @@ export interface TransactionalEmailOutput {
  * Données pour les transitions adhérent (in_progress / validated / closed /
  * cancelled). Posée par RPC `transition_sav_status` migration 6.6.
  */
+export interface RefundLine {
+  name: string | null
+  code: string | null
+  quantity: number
+  unit: string
+  unitNetCents: number
+  coefficient: number
+  netCents: number
+  rateBp: number
+  taxCents: number
+}
+
 export interface TransitionEmailData {
+  lines?: RefundLine[]
+  invoiceReference?: string
   testMode?: boolean
   manual?: boolean
   savReference?: string

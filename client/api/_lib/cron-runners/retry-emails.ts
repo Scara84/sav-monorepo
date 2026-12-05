@@ -81,12 +81,22 @@ const voucherSnapshot = z.object({
   savReference: z.string().min(1),
 })
 
+const cents = z.number().int().safe().nonnegative()
+const refundLine = z.object({
+  name: z.string().nullable(), code: z.string().nullable(), quantity: z.number().positive(),
+  unit: z.string().min(1), unitNetCents: cents, coefficient: z.number().min(0).max(1),
+  netCents: cents, rateBp: z.number().int().min(0).max(10000), taxCents: cents,
+})
+
 const refundSnapshot = voucherSnapshot.omit({ code: true }).extend({
+  invoiceReference: z.string().min(1),
+  lines: z.array(refundLine).nonempty(),
   refundReference: z.string().regex(/^re_[A-Za-z0-9_]+$/),
   confirmedAt: z.string().datetime({ offset: true }),
   testMode: z.boolean(),
   manual: z.literal(true).optional(),
 }).refine(data => data.testMode || data.manual === true)
+  .refine(data => data.lines.reduce((sum, line) => sum + line.netCents + line.taxCents, 0) === data.totalAmountCents)
 
 const BATCH_LIMIT = 100
 const CONCURRENCY = 5

@@ -49,6 +49,10 @@ BEGIN
   SELECT * INTO STRICT queued FROM public.email_outbox WHERE sav_id=d;
   ASSERT queued.recipient_email=order_email AND queued.kind='sav_shop_refund'
     AND queued.template_data->'testMode'='false'::jsonb AND queued.template_data->'manual'='true'::jsonb;
+  ASSERT queued.template_data->>'invoiceReference' = '#FA000735';
+  ASSERT jsonb_array_length(queued.template_data->'lines') = 3;
+  ASSERT queued.template_data->'lines'->0 @> '{"code":"A","quantity":1,"netCents":3,"taxCents":1,"rateBp":2000}';
+  ASSERT queued.template_data->'lines'->2 @> '{"code":"C","netCents":10,"taxCents":1,"rateBp":550}';
   ASSERT public.shop_refund_notification_ready(queued.id,queued.template_data);
   ASSERT public.get_shop_compensation(d)->>'manual_delivery_status'='pending';
   BEGIN
