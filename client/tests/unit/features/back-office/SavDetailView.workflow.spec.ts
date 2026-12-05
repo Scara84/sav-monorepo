@@ -378,7 +378,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
       if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
       if (String(input).endsWith('/' + endpoint) && init?.method === 'POST') {
         calls.push(JSON.parse(String(init.body)))
-        return jsonResponse(422, { error: { message: 'Tentative refusée' } })
+        return calls.length === 1 ? jsonResponse(422, { error: { message: 'Tentative refusée' } }) : jsonResponse(200, {})
       }
       return jsonResponse(200, makeSavPayload({
         status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true, stripeRefundAvailable: true,
@@ -409,11 +409,16 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     expect(calls).toEqual([])
     await click()
     expect(calls).toEqual([{ amountCents: 500, ...meta }])
+    expect(wrapper.get('[data-testid="sav-toast"]').classes()).toContain('toast-error')
     await click()
     expect(confirmDialog).toHaveBeenLastCalledWith(expect.stringContaining('nouvelle tentative'))
     expect(calls).toHaveLength(1)
     await click()
     expect(calls[1]).toEqual({ amountCents: 500, expectedPreviousReservationId: previous, ...meta })
+    const toast = wrapper.get('[data-testid="sav-toast"]')
+    expect(toast.classes()).toContain('toast-success')
+    expect(toast.attributes('role')).toBe('status')
+    if (manual) expect(toast.text()).toContain('Remboursement confirmé et dossier validé.')
     wrapper.unmount()
   })
 

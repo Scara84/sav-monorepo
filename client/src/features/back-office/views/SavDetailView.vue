@@ -344,7 +344,7 @@ async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
   const result = await lineEdit.savePatch(l.id, patch)
   if (!result.ok) {
     if (result.error.code === 'VERSION_CONFLICT') {
-      toastMessage.value = 'Rechargez, le SAV a été modifié par un autre utilisateur.'
+      showToast('Rechargez, le SAV a été modifié par un autre utilisateur.')
       lineEdit.cancelEdit()
       delete editDraft[l.id]
       lineError.value = { id: l.id, message: 'Le dossier a changé. Vérifiez les valeurs rechargées avant de reprendre.' }
@@ -372,10 +372,10 @@ async function deleteLineConfirmed(l: SavDetailLine): Promise<void> {
   const result = await lineEdit.deleteLine(l.id)
   if (!result.ok) {
     if (result.error.code === 'VERSION_CONFLICT') {
-      toastMessage.value = 'Rechargez, le SAV a été modifié par un autre utilisateur.'
+      showToast('Rechargez, le SAV a été modifié par un autre utilisateur.')
       await refresh()
     } else {
-      toastMessage.value = result.error.message
+      showToast(result.error.message)
     }
   }
 }
@@ -408,7 +408,7 @@ function closeImportSupplierOnEsc(e?: KeyboardEvent): void {
 async function onImportApplied(): Promise<void> {
   // Refresh pour afficher les nouveaux prix fournisseur et marges
   await refresh()
-  toastMessage.value = 'Prix fournisseur importés avec succès.'
+  showToast('Prix fournisseur importés avec succès.', 'success')
 }
 async function handleAddLineCreate(body: {
   productCodeSnapshot: string
@@ -422,14 +422,18 @@ async function handleAddLineCreate(body: {
   if (!canEditLines.value) return
   const result = await lineEdit.createLine({ ...body })
   if (!result.ok) {
-    toastMessage.value = result.error.message
+    showToast(result.error.message)
     return
   }
   addLineOpen.value = false
 }
 
 // Bouton Valider
-const toastMessage = ref<string | null>(null)
+type ToastKind = 'error' | 'success'
+const toastMessage = ref<{ text: string; kind: ToastKind } | null>(null)
+function showToast(text: string, kind: ToastKind = 'error') {
+  toastMessage.value = { text, kind }
+}
 const canValidate = computed<boolean>(() => {
   const lines = sav.value?.lines ?? []
   return lines.length > 0 && lines.every((l) => l.validationStatus === 'ok')
@@ -517,11 +521,14 @@ async function submitCompensation(mode: ShopMode): Promise<void> {
     })
     const result = await response.json()
     if (savId.value !== id) return
-    toastMessage.value = response.ok
-      ? (isCode ? 'Code boutique disponible sur la fiche.' : tracking ? 'Suivi du remboursement actualisé.' : 'Remboursement confirmé et dossier validé.')
-      : result.error?.message ?? 'Compensation non confirmée.'
+    if (response.ok) {
+      const message = isCode ? 'Code boutique disponible sur la fiche.' : tracking ? 'Suivi du remboursement actualisé.' : 'Remboursement confirmé et dossier validé.'
+      showToast(message, 'success')
+    } else {
+      showToast(result.error?.message ?? 'Compensation non confirmée.')
+    }
   } catch {
-    if (savId.value === id) toastMessage.value = 'Réponse interrompue. Vérifiez le suivi avant de reprendre.'
+    if (savId.value === id) showToast('Réponse interrompue. Vérifiez le suivi avant de reprendre.')
   } finally {
     if (savId.value === id) await refresh()
     submittingCompensation.value = false
@@ -597,13 +604,13 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
     })
     // CR F-8 : 401/403 — session perdue → redirect login (cohérent useSavDetail).
     if (res.status === 401 || res.status === 403) {
-      toastMessage.value = 'Session expirée — reconnexion nécessaire.'
+      showToast('Session expirée — reconnexion nécessaire.')
       if (typeof window !== 'undefined') window.location.href = '/admin/login'
       return false
     }
     // CR F-8 : 404 — SAV introuvable / supprimé entre-temps.
     if (res.status === 404) {
-      toastMessage.value = 'SAV introuvable — il a peut-être été supprimé.'
+      showToast('SAV introuvable — il a peut-être été supprimé.')
       return false
     }
     if (res.status === 422) {
@@ -613,57 +620,57 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
       const code = body?.error?.details?.code
       if (code === 'LINES_BLOCKED') {
         await refresh()
-        toastMessage.value = 'Des lignes sont encore en erreur — valider impossible.'
+        showToast('Des lignes sont encore en erreur — valider impossible.')
         opts.onLinesBlocked?.()
         return false
       }
       if (code === 'SHOP_REFUND_DELIVERY_PENDING') {
         await refresh()
-        toastMessage.value = 'La clôture sera disponible après l’envoi du justificatif de remboursement.'
+        showToast('La clôture sera disponible après l’envoi du justificatif de remboursement.')
         return false
       }
       if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
         await refresh()
-        toastMessage.value = 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.'
+        showToast('Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.')
         return false
       }
       if (code === 'SHOP_REFUND_REQUIRED') {
         await refresh()
-        toastMessage.value = 'Le remboursement Stripe doit être confirmé avant la validation.'
+        showToast('Le remboursement Stripe doit être confirmé avant la validation.')
         return false
       }
       if (code === 'SHOP_CODE_REQUIRED') {
         await refresh()
-        toastMessage.value = 'Le code boutique doit être confirmé avant la validation.'
+        showToast('Le code boutique doit être confirmé avant la validation.')
         return false
       }
       if (code === 'CREDIT_NOTE_PDF_REQUIRED') {
         // Story V1.13 AC#8 (e) — race UI : l'opérateur a cliqué avant que le
         // poll PDF n'arrive, le serveur tranche. Libellé PO D-5.
         await refresh()
-        toastMessage.value = "Générez d'abord le bon SAV (émettez l'avoir)."
+        showToast("Générez d'abord le bon SAV (émettez l'avoir).")
         return false
       }
       if (code === 'INVALID_TRANSITION') {
         await refresh()
-        toastMessage.value = 'Transition non autorisée — le SAV a été rechargé.'
+        showToast('Transition non autorisée — le SAV a été rechargé.')
         return false
       }
-      toastMessage.value = 'Action refusée par le serveur.'
+      showToast('Action refusée par le serveur.')
       return false
     }
     if (res.status === 409) {
-      toastMessage.value = 'Version périmée — le SAV sera rechargé.'
+      showToast('Version périmée — le SAV sera rechargé.')
       await refresh()
       return false
     }
     // CR F-5 : 400 — validation Zod côté serveur (note >500 chars, etc.).
     if (res.status === 400) {
-      toastMessage.value = 'Données invalides — vérifie le motif (max 500 caractères).'
+      showToast('Données invalides — vérifie le motif (max 500 caractères).')
       return false
     }
     if (!res.ok) {
-      toastMessage.value = `Échec ${target} (erreur serveur).`
+      showToast(`Échec ${target} (erreur serveur).`)
       return false
     }
     const body = (await res.json().catch(() => null)) as {
@@ -675,17 +682,18 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
     const walletWarnings = body?.data?.walletWarnings ?? []
     if (target === 'validated' && walletWarnings.length > 0) {
       const firstMessage = walletWarnings[0]?.message?.trim()
-      toastMessage.value =
+      showToast(
         firstMessage && firstMessage.length > 0
           ? firstMessage
           : "SAV validé, mais un problème est survenu pendant le crédit wallet."
+      )
     }
     return true
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') {
-      toastMessage.value = 'La requête a pris trop de temps, réessayez.'
+      showToast('La requête a pris trop de temps, réessayez.')
     } else {
-      toastMessage.value = e instanceof Error ? e.message : 'Erreur réseau'
+      showToast(e instanceof Error ? e.message : 'Erreur réseau')
     }
     return false
   } finally {
@@ -832,7 +840,7 @@ async function submitEmit(): Promise<void> {
         if (emitDialogSavId.value !== dossierId) return
         maybeStartPdfPoll()
         emitDialogSavId.value = null
-        toastMessage.value = `Un avoir a déjà été émis (n°${body?.error?.details?.number_formatted ?? '?'}).`
+        showToast(`Un avoir a déjà été émis (n°${body?.error?.details?.number_formatted ?? '?'}).`)
         return
       }
       if (detailsCode === 'NO_VALID_LINES') {
@@ -2104,8 +2112,8 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
         @applied="onImportApplied"
       />
 
-      <div v-if="toastMessage" class="toast toast-error" role="alert" data-testid="sav-toast">
-        {{ toastMessage }}
+      <div v-if="toastMessage" class="toast" :class="`toast-${toastMessage.kind}`" :role="toastMessage.kind === 'success' ? 'status' : 'alert'" data-testid="sav-toast">
+        {{ toastMessage.text }}
         <button type="button" class="toast-close" @click="toastMessage = null">×</button>
       </div>
 
@@ -3415,6 +3423,11 @@ tbody.sav-line-group[data-blocking='true'] > tr > td:first-child {
   z-index: 100;
   max-width: 420px;
   font-size: 0.875rem;
+}
+.toast-success {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
 }
 .toast-error {
   background: #fee2e2;
