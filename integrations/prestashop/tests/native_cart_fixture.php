@@ -135,7 +135,7 @@ if ($step === 'issue') {
     $body = ['operation_id' => 'c63a5702-a612-4d08-9eb3-4fefa4795be1', 'invoice_ref' => sprintf('#IN%06d', $number),
         'beneficiary_email' => $ownerEmail, 'amount_cents' => 1990];
     $issued = issueRequest($key->key, $body, 200);
-    verify(!empty($issued['code']) && $issued === issueRequest($key->key, $body, 200), 'Idempotent issuance');
+    verify(preg_match('/^[A-Z0-9]{8}$/D', $issued['code']) && $issued === issueRequest($key->key, $body, 200), 'Idempotent issuance');
     $forged = $body;
     $forged['operation_id'] = 'c63a5702-a612-4d08-9eb3-4fefa4795be4';
     $forged['invoice_ref'] = sprintf('#FA%06d', $number);

@@ -570,7 +570,7 @@ describe('runRetryEmails — V1.13 scopable + PJ rebranchée sav_validated', () 
 
 describe('Notification du bon boutique', () => {
   const snapshot = { savId: 12, memberId: 100, savReference: 'SAV-2026-00123',
-    code: 'SAV-1234567890ABCDEF12345678', totalAmountCents: 4567, beneficiaryEmail: 'fixture@example.test' }
+    code: 'WICAR4W1', totalAmountCents: 4567, beneficiaryEmail: 'fixture@example.test' }
   beforeEach(() => {
     resetState()
     vi.mocked(renderShopVoucherPdf).mockReset()

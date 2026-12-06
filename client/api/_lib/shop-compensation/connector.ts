@@ -1,3 +1,5 @@
+export const shopVoucherCodePattern = /^(?:[A-Z0-9]{8}|SAV-[A-F0-9]{24})$/
+
 // Le relais local porte l'identité dédiée au prestataire. Aucune clé du
 // prestataire ne traverse le serveur SAV ni la réponse envoyée au navigateur.
 export function shopCodeConnector(): URL | null {

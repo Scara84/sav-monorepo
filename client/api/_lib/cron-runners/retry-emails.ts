@@ -1,3 +1,4 @@
+import { shopVoucherCodePattern } from '../shop-compensation/connector'
 import { z } from 'zod'
 import { renderShopVoucherPdf } from '../pdf/shop-voucher'
 import { renderShopRefundPdf } from '../pdf/shop-refund'
@@ -75,7 +76,7 @@ interface OutboxRow {
 const voucherSnapshot = z.object({
   savId: z.number().int().positive(),
   memberId: z.number().int().positive(),
-  code: z.string().regex(/^SAV-[A-F0-9]{24}$/),
+  code: z.string().regex(shopVoucherCodePattern),
   beneficiaryEmail: z.string().email(),
   totalAmountCents: z.number().int().positive().safe(),
   savReference: z.string().min(1),

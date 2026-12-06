@@ -65,7 +65,7 @@ describe('émission du code pour un dossier arbitré', () => {
     expect(rpc).toHaveBeenCalledWith('refuse_shop_compensation', { p_reservation_id: op.id })
   })
 
-  it('retrouve le même code après création et perte de la réponse du prestataire', async () => {
+  it.each(['WICAR4W1', 'SAV-A012345678901234567890AB'])('retrouve le code %s après perte de la réponse du prestataire', async code => {
     let confirmed: string | null = null
     const issued = new Map<string,string>()
     rpc.mockImplementation(async (name, args) => {
@@ -82,14 +82,14 @@ describe('émission du code pour un dossier arbitré', () => {
       const body = JSON.parse(init.body)
       expect(body).toEqual({ operation_id: op.id, invoice_ref: '#FA000995',
         beneficiary_email: 'guest@example.invalid', amount_cents: 1990 })
-      if (!issued.has(body.operation_id)) issued.set(body.operation_id,'SAV-A012345678901234567890AB')
+      if (!issued.has(body.operation_id)) issued.set(body.operation_id,code)
       if (dropResponse) { dropResponse = false; throw new Error('test interruption') }
       return Response.json({ code: issued.get(body.operation_id) })
     })
     vi.stubGlobal('fetch',post)
     expect((await issue()).statusCode).toBe(503)
-    expect((await issue()).jsonBody).toEqual({ code: 'SAV-A012345678901234567890AB' })
-    expect((await issue()).jsonBody).toEqual({ code: 'SAV-A012345678901234567890AB' })
+    expect((await issue()).jsonBody).toEqual({ code })
+    expect((await issue()).jsonBody).toEqual({ code })
     expect(issued.size).toBe(1)
     expect(post).toHaveBeenCalledTimes(2)
     expect(rpc.mock.calls.filter(([name]) => name === 'confirm_shop_compensation')).toHaveLength(2)

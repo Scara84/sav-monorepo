@@ -4,12 +4,12 @@ import { sendError } from '../errors'
 import { withRateLimit } from '../middleware/with-rate-limit'
 import { ensureRequestId } from '../request-id'
 import type { ApiHandler } from '../types'
-import { shopCodeConnector } from './connector'
+import { shopCodeConnector, shopVoucherCodePattern } from './connector'
 
 const requestBody = z.object({
   amountCents: z.number().int().positive().safe(), expectedPreviousReservationId: z.string().uuid().optional(),
 }).strict()
-const voucher = z.object({ code: z.string().regex(/^SAV-[A-F0-9]{24}$/) })
+const voucher = z.object({ code: z.string().regex(shopVoucherCodePattern) })
 
 export function shopCodeHandler(savId: number): ApiHandler {
   return withRateLimit({

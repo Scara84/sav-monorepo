@@ -48,6 +48,7 @@ class Db
 class CartRuleCore
 {
     public $code;
+    public $description = '';
     public $id_customer = 1;
     public $active = true;
     public $quantity = 1;
@@ -168,6 +169,11 @@ Db::$binding['expires_at'] = '2000-01-01 00:00:00';
 check(!$rule->checkValidity($context, true, false), 'Échéance d’origine au paiement');
 Db::$binding = false;
 check(!$rule->checkValidity($context, false, false) && !$rule->add(), 'Reliquat orphelin refusé');
+$rule->code = 'WICAR4W1';
+check($rule->savVoucherRootCode() === null && $rule->checkValidity($context, false, false), 'Promotion ordinaire de huit caractères');
+$rule->description = 'savvouchers:compensation';
+$rule->code = 'WICAR4W1-2';
+check($rule->savVoucherRootCode() === 'WICAR4W1' && !$rule->add(), 'Reliquat court orphelin refusé');
 $rule->code = 'OTHER';
 check($rule->checkValidity($context, false, false), 'Règle ordinaire sans changement');
 echo "Contrat de saisie et contrôles du panier et du reliquat réussis.\n";

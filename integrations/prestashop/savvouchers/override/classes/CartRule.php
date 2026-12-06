@@ -5,6 +5,11 @@ class CartRule extends CartRuleCore
     // PaymentModule copies the original code and appends numeric suffixes for partial use.
     public function savVoucherRootCode()
     {
+        // Les reliquats natifs copient la description de la règle initiale.
+        if ($this->description === 'savvouchers:compensation'
+            && preg_match('/^([A-Z0-9]{8})(?:-[0-9]+)*$/D', (string) $this->code, $parts)) {
+            return $parts[1];
+        }
         return preg_match('/^(SAV-[A-F0-9]{24})(?:-[0-9]+)*$/D', (string) $this->code, $parts)
             ? $parts[1] : null;
     }

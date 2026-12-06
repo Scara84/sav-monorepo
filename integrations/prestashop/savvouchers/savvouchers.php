@@ -8,7 +8,7 @@ class Savvouchers extends Module
     public function __construct()
     {
         $this->name = 'savvouchers';
-        $this->version = '1.2.0';
+        $this->version = '1.3.0';
         $this->author = 'SAV';
         $this->tab = 'pricing_promotion';
         $this->ps_versions_compliancy = ['min' => '8.2.0', 'max' => '8.2.99'];

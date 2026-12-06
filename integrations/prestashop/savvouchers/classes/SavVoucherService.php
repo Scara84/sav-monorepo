@@ -94,6 +94,21 @@ final class SavVoucherService
         return ['code' => $row['root_code'], 'expires_at' => $row['expires_at']];
     }
 
+    private static function newCode()
+    {
+        $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        for ($attempt = 0; $attempt < 10; ++$attempt) {
+            $code = '';
+            for ($i = 0; $i < 8; ++$i) {
+                $code .= $alphabet[random_int(0, 35)];
+            }
+            if (!CartRule::getIdByCode($code)) {
+                return $code;
+            }
+        }
+        throw new RuntimeException('Code boutique indisponible.');
+    }
+
     private static function createRule($buyer, $amountCents)
     {
         $now = new DateTimeImmutable();
@@ -103,7 +118,11 @@ final class SavVoucherService
         }
         $rule = new CartRule();
         $rule->name = array_fill_keys(Language::getIDs(false), 'Compensation SAV');
-        $rule->code = 'SAV-' . strtoupper(bin2hex(random_bytes(12)));
+        $rule->description = 'savvouchers:compensation';
+        $rule->code = self::newCode();
+        if ($rule->savVoucherRootCode() !== $rule->code) {
+            throw new RuntimeException('Contrôle panier indisponible.');
+        }
         $rule->id_customer = (int) $buyer['id_customer'];
         $rule->date_from = $now->format('Y-m-d H:i:s');
         $rule->date_to = $expiry->format('Y-m-d H:i:s');
