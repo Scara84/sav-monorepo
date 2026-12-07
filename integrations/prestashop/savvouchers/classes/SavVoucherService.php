@@ -59,7 +59,7 @@ final class SavVoucherService
             }
             if (!$row['issuance_refused'] && $row['root_code'] === null) {
                 $number = (int) substr($body['invoice_ref'], 3);
-                $matches = $db->executeS('SELECT i.id_order_invoice,o.id_order,o.id_lang,o.id_customer,c.email,c.is_guest,o.id_currency,cu.iso_code
+                $matches = $db->executeS('SELECT i.id_order_invoice,o.id_order,o.id_lang,o.reference,o.id_customer,c.firstname,c.lastname,c.email,c.is_guest,o.id_currency,cu.iso_code
                     FROM `' . _DB_PREFIX_ . 'order_invoice` i
                     JOIN `' . _DB_PREFIX_ . 'orders` o ON o.id_order=i.id_order
                     JOIN `' . _DB_PREFIX_ . 'customer` c ON c.id_customer=o.id_customer
@@ -117,7 +117,8 @@ final class SavVoucherService
             $expiry = $expiry->modify('-1 day');
         }
         $rule = new CartRule();
-        $rule->name = array_fill_keys(Language::getIDs(false), 'Compensation SAV');
+        $name = sprintf('Compensation SAV – %s – %s %s', $buyer['reference'], $buyer['firstname'], $buyer['lastname']);
+        $rule->name = array_fill_keys(Language::getIDs(false), Tools::substr($name, 0, 254));
         $rule->description = 'savvouchers:compensation';
         $rule->code = self::newCode();
         if ($rule->savVoucherRootCode() !== $rule->code) {

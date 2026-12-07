@@ -136,6 +136,11 @@ if ($step === 'issue') {
         'beneficiary_email' => $ownerEmail, 'amount_cents' => 1990];
     $issued = issueRequest($key->key, $body, 200);
     verify(preg_match('/^[A-Z0-9]{8}$/D', $issued['code']) && $issued === issueRequest($key->key, $body, 200), 'Idempotent issuance');
+    $rule = new CartRule(CartRule::getIdByCode($issued['code']));
+    $expectedName = 'Compensation SAV – ' . (new Order($order))->reference . ' – Test Fixture';
+    foreach (Language::getIDs(false) as $languageId) {
+        verify($rule->name[$languageId] === $expectedName, 'Voucher label must identify the order and customer');
+    }
     $forged = $body;
     $forged['operation_id'] = 'c63a5702-a612-4d08-9eb3-4fefa4795be4';
     $forged['invoice_ref'] = sprintf('#FA%06d', $number);
