@@ -317,7 +317,6 @@ CREATE OR REPLACE FUNCTION public.duplicate_sav(p_source_sav_id bigint, p_actor_
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public', 'pg_temp'
- SET "app.actor_operator_id" TO ''
 AS $function$
 DECLARE
   v_source_row    sav%ROWTYPE;

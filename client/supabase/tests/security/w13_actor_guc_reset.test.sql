@@ -3,8 +3,9 @@
 -- Couvre la migration 20260503140000_security_w13_actor_guc_reset.sql
 --
 -- 2 axes :
---  A) introspection pg_proc.proconfig — vérifie que les 8 RPCs ciblées ont
---     `app.actor_operator_id=''` dans leur attribut config.
+--  A) inspecte la configuration et le corps des 8 RPCs ciblées.
+--     Les RPCs redéfinies pour la boutique utilisent set_config dans le corps
+--     car Supabase refuse le SET de ce paramètre dans une définition de fonction.
 --  B) comportemental — appel RPC depuis un caller "vide" (GUC='') :
 --     - avant l'appel : current_setting('app.actor_operator_id', true) = ''
 --     - pendant l'appel (vu via audit_trail.actor_operator_id row crée) =
@@ -15,7 +16,7 @@
 BEGIN;
 
 -- ============================================================
--- Test A : pg_proc.proconfig contient app.actor_operator_id pour les 8 RPCs.
+-- Test A : chaque RPC garde son mécanisme de pose et de réinitialisation.
 -- ============================================================
 DO $$
 DECLARE
@@ -32,17 +33,25 @@ DECLARE
   v_fn       text;
   v_args     text;
   v_proconfig text[];
+  v_prosrc    text;
   v_count    int := 0;
   i int;
 BEGIN
   FOR i IN 1 .. array_length(v_pairs, 1) LOOP
     v_fn := v_pairs[i][1];
     v_args := v_pairs[i][2];
-    SELECT proconfig INTO v_proconfig
+    SELECT proconfig, prosrc INTO STRICT v_proconfig, v_prosrc
       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
      WHERE n.nspname = 'public' AND p.proname = v_fn
        AND oidvectortypes(p.proargtypes) = v_args;
-    IF v_proconfig IS NULL OR NOT EXISTS (
+    IF v_fn IN ('duplicate_sav', 'issue_credit_number', 'transition_sav_status') THEN
+      IF EXISTS (SELECT 1 FROM unnest(v_proconfig) cfg WHERE cfg LIKE 'app.actor_operator_id=%')
+        OR position($pose$set_config('app.actor_operator_id', p_actor_operator_id::text, true)$pose$ IN v_prosrc) = 0
+        OR position($reset$set_config('app.actor_operator_id', '', false)$reset$ IN v_prosrc) = 0
+      THEN
+        RAISE EXCEPTION 'FAIL W13.A: configuration Supabase ou reset invalide pour public.%(%)', v_fn, v_args;
+      END IF;
+    ELSIF v_proconfig IS NULL OR NOT EXISTS (
       SELECT 1 FROM unnest(v_proconfig) cfg WHERE cfg LIKE 'app.actor_operator_id=%'
     ) THEN
       RAISE EXCEPTION 'FAIL W13.A: app.actor_operator_id absent dans proconfig pour public.%(%) (proconfig=%)',

@@ -11,7 +11,6 @@ RETURNS credit_notes
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
-SET app.actor_operator_id = ''
 AS $$
 #variable_conflict use_column
 DECLARE
