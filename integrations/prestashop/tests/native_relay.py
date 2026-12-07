@@ -28,9 +28,32 @@ cat >&3
 
 
 @contextmanager
-def relay_fixture(directory, cleanup, subnet, node):
+def relay_fixture(directory, node, api_url, api_key, docker_env, cert, key):
+    token = secrets.token_urlsafe(32)
+    relay_script = Path(__file__).with_name("native_relay.mjs")
+    relay_env = {
+        **docker_env, "NODE_EXTRA_CA_CERTS": str(cert), "SAV_FIXTURE_TLS_KEY": str(key),
+        "SAV_FIXTURE_DIR": str(directory), "SHOP_CODE_RELAY_TOKEN": token,
+        "SHOP_VOUCHER_PRESTASHOP_API_URL": api_url, "SHOP_VOUCHER_PRESTASHOP_KEY": api_key,
+    }
+    with subprocess.Popen([node, relay_script], env=relay_env, stdout=subprocess.PIPE, text=True) as relay:
+        try:
+            ready, _, _ = select.select([relay.stdout], [], [], 10)
+            port = relay.stdout.readline().strip() if ready else ""
+            if not port.isdecimal():
+                raise RuntimeError("The isolated HTTPS relay did not start")
+            yield {
+                "SHOP_CODE_RELAY_TOKEN": token,
+                "SHOP_CODE_CONNECTOR_URL": f"https://127.0.0.1:{port}/sav-vouchers",
+            }
+        finally:
+            relay.terminate()
+
+
+@contextmanager
+def native_fixture(directory, cleanup, subnet, node, *, direct):
     shop, docker, docker_command, docker_env = install_shop(directory, cleanup, subnet)
-    invoice = cart_step(docker, shop, "relay-prepare")
+    invoice = cart_step(docker, shop, "direct-prepare" if direct else "relay-prepare")
     cert, key = directory / "tls.crt", directory / "tls.key"
     subprocess.run([shutil.which("openssl"), "req", "-x509", "-nodes", "-newkey", "rsa:2048",
                     "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
@@ -58,32 +81,26 @@ def relay_fixture(directory, cleanup, subnet, node):
         worker = Thread(target=tunnel.serve_forever)
         worker.start()
         try:
-            token = secrets.token_urlsafe(32)
-            relay_script = Path(__file__).with_name("native_relay.mjs")
-            relay_env = {
-                **docker_env, "NODE_EXTRA_CA_CERTS": str(cert), "SAV_FIXTURE_TLS_KEY": str(key),
-                "SAV_FIXTURE_DIR": str(directory), "SHOP_CODE_RELAY_TOKEN": token,
-                "SHOP_VOUCHER_PRESTASHOP_API_URL": f"https://127.0.0.1:{tunnel.server_address[1]}/api",
-                "SHOP_VOUCHER_PRESTASHOP_KEY": docker(
-                    "exec", "-u", "www-data", shop, "cat", "/tmp/native_cart_webservice_key").stdout,
+            api_url = f"https://127.0.0.1:{tunnel.server_address[1]}/api"
+            api_key = docker("exec", "-u", "www-data", shop, "cat", "/tmp/native_cart_webservice_key").stdout
+            fixture_env = {
+                "NODE_EXTRA_CA_CERTS": str(cert), "SAV_FIXTURE_NATIVE_DIR": str(directory),
+                "SAV_FIXTURE_INVOICE": invoice,
             }
-            with subprocess.Popen([node, relay_script], env=relay_env, stdout=subprocess.PIPE, text=True) as relay:
-                try:
-                    ready, _, _ = select.select([relay.stdout], [], [], 10)
-                    port = relay.stdout.readline().strip() if ready else ""
-                    if not port.isdecimal():
-                        raise RuntimeError("The isolated HTTPS relay did not start")
-                    yield {
-                        "NODE_EXTRA_CA_CERTS": str(cert), "SAV_FIXTURE_RELAY_DIR": str(directory),
-                        "SAV_FIXTURE_INVOICE": invoice, "SHOP_CODE_RELAY_TOKEN": token,
-                        "SHOP_CODE_CONNECTOR_URL": f"https://127.0.0.1:{port}/sav-vouchers",
-                    }
-                    code, operation = (directory / "confirmed").read_text().split()
-                    cart_step(docker, shop, "relay-verify", code, operation)
-                    for step in ["wrong", "consume", "wrong-residual", "residual", "spent"]:
-                        cart_step(docker, shop, step)
-                finally:
-                    relay.terminate()
+            if direct:
+                reader_key = docker("exec", "-u", "www-data", shop, "cat", "/tmp/native_cart_invoice_key").stdout
+                yield {
+                    **fixture_env, "SHOP_CODE_CONNECTOR_URL": "prestashop-direct",
+                    "PRESTASHOP_API_URL": api_url, "SHOP_CODE_PRESTASHOP_API_KEY": api_key,
+                    "PRESTASHOP_API_KEY": reader_key,
+                }
+            else:
+                with relay_fixture(directory, node, api_url, api_key, docker_env, cert, key) as relay_env:
+                    yield {**fixture_env, **relay_env}
+            code, operation = (directory / "confirmed").read_text().split()
+            cart_step(docker, shop, "https-verify", code, operation)
+            for step in ["wrong", "consume", "wrong-residual", "residual", "spent"]:
+                cart_step(docker, shop, step)
         finally:
             tunnel.shutdown()
             worker.join()

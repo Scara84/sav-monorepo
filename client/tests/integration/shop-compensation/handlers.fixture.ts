@@ -113,22 +113,13 @@ it('retrouve le code boutique après perte de réponse', async () => {
   expect(codes.size).toBe(1)
 })
 
-const relayDir = process.env.SAV_FIXTURE_RELAY_DIR
-it.runIf(!!relayDir)('reprend la réservation par le vrai relais HTTPS et la boutique PrestaShop native', async () => {
+const nativeDir = process.env.SAV_FIXTURE_NATIVE_DIR
+const direct = process.env.SHOP_CODE_CONNECTOR_URL === 'prestashop-direct'
+const nativeMode = direct ? 'en HTTPS direct' : 'par le vrai relais HTTPS'
+it.runIf(!!nativeDir)(`reprend la réservation ${nativeMode} sur la boutique PrestaShop native`, async () => {
   const invoice = process.env.SAV_FIXTURE_INVOICE
-  const relayUrl = process.env.SHOP_CODE_CONNECTOR_URL
-  if (!relayDir || !relayUrl || !invoice || !/^#IN[0-9]+$/.test(invoice)) throw new Error('Recette native absente')
-  for (const authorization of [undefined, 'Bearer ' + 'x'.repeat(43)]) {
-    const denied = await fetch(relayUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(authorization && { Authorization: authorization }) },
-      body: JSON.stringify({ operation_id: randomUUID(), invoice_ref: invoice,
-        beneficiary_email: 'beneficiary@example.test', amount_cents: 1990 }),
-      signal: AbortSignal.timeout(3000),
-    })
-    expect(denied.status).toBe(401)
-    await denied.body?.cancel()
-  }
+  const connectorUrl = process.env.SHOP_CODE_CONNECTOR_URL
+  if (!nativeDir || !connectorUrl || !invoice || !/^#IN[0-9]+$/.test(invoice)) throw new Error('Recette native absente')
   const d = await dossier()
   await sql(`
     UPDATE members SET email='beneficiary@example.test' WHERE id=(SELECT member_id FROM sav WHERE id=${d.id});
@@ -140,11 +131,64 @@ it.runIf(!!relayDir)('reprend la réservation par le vrai relais HTTPS et la bou
       VALUES (${d.id}, 'Fixture', 'Fixture', 1, 1, 'piece', 1, 'piece', 1, 1990, 0);
   `)
   const body = { amountCents: 1990 }
+  const validOperation = JSON.stringify({ operation_id: randomUUID(), invoice_ref: invoice,
+    beneficiary_email: 'beneficiary@example.test', amount_cents: 1990 })
+  const lostResponse = join(nativeDir, 'lost-response')
+  if (direct) {
+    const apiUrl = process.env.PRESTASHOP_API_URL
+    const readerKey = process.env.PRESTASHOP_API_KEY
+    if (!apiUrl || !readerKey) throw new Error('Recette de lecture native absente')
+    const auth = { Authorization: 'Basic ' + Buffer.from(readerKey + ':').toString('base64') }
+    const invoices = await fetch(apiUrl + '/order_invoices?output_format=JSON', {
+      headers: auth, redirect: 'error', signal: AbortSignal.timeout(3000),
+    })
+    expect(invoices.status).toBe(200)
+    await invoices.body?.cancel()
+    const denied = await fetch(apiUrl + '/sav_vouchers?output_format=JSON', {
+      method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: validOperation,
+      redirect: 'error', signal: AbortSignal.timeout(3000),
+    })
+    expect(denied.status).toBe(401)
+    expect(Number((await denied.json()).errors?.[0]?.code)).toBe(26)
+
+    const realFetch = globalThis.fetch
+    let dropResponse = true
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await realFetch(...args)
+      if (dropResponse && response.status === 200) {
+        dropResponse = false
+        await writeFile(lostResponse, await response.text())
+        throw new Error('Réponse native perdue après émission')
+      }
+      return response
+    })
+    for (const [setting, value] of [
+      ['SHOP_CODE_PRESTASHOP_API_KEY', undefined],
+      ['SHOP_CODE_PRESTASHOP_API_KEY', readerKey],
+      ['PRESTASHOP_API_URL', apiUrl.replace('https:', 'http:')],
+    ] as const) {
+      vi.stubEnv(setting, value ?? '')
+      if (value === undefined) delete process.env[setting]
+      expect((await d.request('shop_code', body)).statusCode).toBe(503)
+      expect(await d.count()).toBe(0)
+      vi.unstubAllEnvs()
+    }
+  } else {
+    for (const authorization of [undefined, 'Bearer ' + 'x'.repeat(43)]) {
+      const denied = await fetch(connectorUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(authorization && { Authorization: authorization }) },
+        body: validOperation, signal: AbortSignal.timeout(3000),
+      })
+      expect(denied.status).toBe(401)
+      await denied.body?.cancel()
+    }
+  }
   const interrupted = await d.request('shop_code', body)
   expect(interrupted.statusCode, JSON.stringify(interrupted.jsonBody)).toBe(503)
   const reserved = await d.state()
   expect(reserved.status).toBe('reserved')
-  const lost = JSON.parse(await readFile(join(relayDir, 'lost-response'), 'utf8'))
+  const lost = JSON.parse(await readFile(lostResponse, 'utf8'))
   expect(lost.code).toMatch(/^[A-Z0-9]{8}$/)
 
   const replay = await d.request('shop_code', body)
@@ -153,7 +197,7 @@ it.runIf(!!relayDir)('reprend la réservation par le vrai relais HTTPS et la bou
   expect(await d.state()).toMatchObject({ id: reserved.id, status: 'confirmed', external_reference: lost.code })
   expect(await d.count()).toBe(1)
   expect(await sql(`SELECT count(*) FROM email_outbox WHERE sav_id=${d.id}`)).toBe('0')
-  await writeFile(join(relayDir, 'confirmed'), `${lost.code} ${reserved.id}\n`)
+  await writeFile(join(nativeDir, 'confirmed'), `${lost.code} ${reserved.id}\n`)
 })
 
 it('confirme simultanément deux fois avec une seule notification et aucun appel paiement', async () => {

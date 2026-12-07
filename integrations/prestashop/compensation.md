@@ -10,6 +10,23 @@ Pour un ancien dossier dont l’adresse de commande ne peut pas être établie, 
 
 ## Bons de réduction
 
+### Appel direct depuis le SAV
+
+Dans **PrestaShop → Paramètres avancés → Webservice**, utiliser deux comptes associés à la même boutique. Le compte d’émission a le seul droit `POST` sur `sav_vouchers`. Le compte de lecture a uniquement `GET` sur `order_invoices`, `orders`, `customers`, `order_details` et `taxes`. Dans **Modules → Gestionnaire de modules**, vérifier que `savvouchers` 1.3.1 est actif et compatible avec la boutique.
+
+Configurer les variables serveur dans **Vercel → projet SAV → Settings → Environment Variables** pour l’environnement voulu.
+
+| Variable | Réglage |
+| --- | --- |
+| `PRESTASHOP_API_URL` | URL HTTPS canonique du webservice de la boutique, terminée par `/api` et accessible sans redirection |
+| `PRESTASHOP_API_KEY` | Clé dédiée à la lecture |
+| `SHOP_CODE_PRESTASHOP_API_KEY` | Clé dédiée à l’émission |
+| `SHOP_CODE_CONNECTOR_URL` | Valeur `prestashop-direct` |
+
+Le SAV transmet chaque réservation directement à `sav_vouchers` sur cette boutique. En cas de réponse interrompue, la reprise réutilise la même réservation et le module restitue le même code. La recette automatisée du trajet direct se lance avec `python3 client/tests/integration/shop-compensation/run.py --native-direct`. Elle utilise PostgreSQL jetable et une boutique PrestaShop isolée dans Docker.
+
+### Relais HTTPS dédié
+
 Le SAV transmet chaque réservation à un relais serveur dédié. Le relais utilise un compte Webservice propre, associé à une seule boutique, avec le seul droit `POST` sur `sav_vouchers`. Le lecteur de factures conserve son compte distinct.
 
 | Serveur | Variable | Réglage |

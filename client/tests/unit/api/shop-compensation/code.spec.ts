@@ -25,6 +25,9 @@ beforeEach(() => {
   rpc.mockReset()
   vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'http://127.0.0.1:12345/api/sav_vouchers')
   vi.stubEnv('SHOP_CODE_RELAY_TOKEN', '')
+  vi.stubEnv('PRESTASHOP_API_URL', '')
+  vi.stubEnv('PRESTASHOP_API_KEY', '')
+  vi.stubEnv('SHOP_CODE_PRESTASHOP_API_KEY', '')
 })
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
@@ -82,6 +85,65 @@ describe('émission du code pour un dossier arbitré', () => {
         beneficiary_email: op.beneficiary_email, amount_cents: op.amount_cents,
       }),
     }))
+  })
+
+  it('envoie le POST direct à la boutique de lecture avec la clé d’émission seule', async () => {
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'prestashop-direct')
+    vi.stubEnv('PRESTASHOP_API_URL', 'https://shop.example.invalid/boutique/api/')
+    vi.stubEnv('PRESTASHOP_API_KEY', 'R'.repeat(32))
+    vi.stubEnv('SHOP_CODE_PRESTASHOP_API_KEY', 'W'.repeat(32))
+    vi.stubEnv('SHOP_CODE_RELAY_TOKEN', 'T'.repeat(43))
+    rpc.mockResolvedValue({ data: op })
+    const post = vi.fn(async () => Response.json({ code: 'WICAR4W1' }))
+    vi.stubGlobal('fetch', post)
+
+    expect((await issue()).jsonBody).toEqual({ code: 'WICAR4W1' })
+    expect(post).toHaveBeenCalledWith(new URL('https://shop.example.invalid/boutique/api/sav_vouchers?output_format=JSON'),
+      expect.objectContaining({
+        method: 'POST', redirect: 'error', headers: {
+          'Content-Type': 'application/json', Authorization: 'Basic ' + Buffer.from('W'.repeat(32) + ':').toString('base64'),
+        }, body: JSON.stringify({
+          operation_id: op.id, invoice_ref: op.invoice_ref,
+          beneficiary_email: op.beneficiary_email, amount_cents: op.amount_cents,
+        }),
+      }))
+  })
+
+  it.each([
+    ['https://shop.example.invalid/api', ''],
+    ['https://shop.example.invalid/api', 'r'.repeat(32)],
+    ['https://shop.example.invalid/api', 'clé saisie incorrectement'],
+    ['http://127.0.0.1/api', 'W'.repeat(32)],
+    ['https://shop.example.invalid/boutique', 'W'.repeat(32)],
+    ['https://shop.example.invalid/api?target=other', 'W'.repeat(32)],
+    ['https://shop.example.invalid/api#other', 'W'.repeat(32)],
+    ['https://user@shop.example.invalid/api', 'W'.repeat(32)],
+  ])('refuse une configuration directe invalide avant toute réservation (%s)', async (url, key) => {
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'prestashop-direct')
+    vi.stubEnv('PRESTASHOP_API_URL', url)
+    vi.stubEnv('PRESTASHOP_API_KEY', 'R'.repeat(32))
+    vi.stubEnv('SHOP_CODE_PRESTASHOP_API_KEY', key)
+    const post = vi.fn()
+    vi.stubGlobal('fetch', post)
+
+    expect((await issue()).statusCode).toBe(503)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [202, { code: 'WICAR4W1' }],
+    [200, { code: 'WICAR4W1', details: 'x'.repeat(4096) }],
+    [400, { errors: [{ code: 22001, details: 'x'.repeat(4096) }] }],
+  ])('conserve la réservation après une réponse directe incertaine (HTTP %i)', async (status, body) => {
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'prestashop-direct')
+    vi.stubEnv('PRESTASHOP_API_URL', 'https://shop.example.invalid/api')
+    vi.stubEnv('SHOP_CODE_PRESTASHOP_API_KEY', 'W'.repeat(32))
+    rpc.mockResolvedValue({ data: op })
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status })))
+
+    expect((await issue()).statusCode).toBe(503)
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['reserve_shop_compensation'])
   })
 
   it.each([['SHOP_COMPENSATION_FORBIDDEN',403],['SHOP_COMPENSATION_CONFLICT',409],

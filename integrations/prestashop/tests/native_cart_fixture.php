@@ -114,7 +114,7 @@ if ($step === 'original-payment') {
     exit;
 }
 
-if (in_array($step, ['issue', 'relay-prepare'], true)) {
+if (in_array($step, ['issue', 'relay-prepare', 'direct-prepare'], true)) {
     foreach (['PS_MAIL_METHOD' => Mail::METHOD_DISABLE, 'PS_GUEST_CHECKOUT_ENABLED' => 1,
         'PS_WEBSERVICE' => 1, 'PS_CART_RULE_FEATURE_ACTIVE' => 1] as $setting => $value) {
         Configuration::updateValue($setting, $value);
@@ -138,9 +138,23 @@ if (in_array($step, ['issue', 'relay-prepare'], true)) {
     verify($number > 0, 'Native invoice missing');
     $body = ['operation_id' => 'c63a5702-a612-4d08-9eb3-4fefa4795be1', 'invoice_ref' => sprintf('#IN%06d', $number),
         'beneficiary_email' => $ownerEmail, 'amount_cents' => 1990];
-    if ($step === 'relay-prepare') {
+    if ($step !== 'issue') {
         umask(0077);
         file_put_contents('/tmp/native_cart_webservice_key', $key->key);
+        if ($step === 'direct-prepare') {
+            $reader = new WebserviceKey();
+            $reader->key = bin2hex(random_bytes(16));
+            $reader->description = 'Disposable invoice reader test';
+            $reader->active = true;
+            verify($reader->add() && $reader->key !== $key->key, 'Distinct invoice reader fixture');
+            verify(WebserviceKey::setPermissionForAccount($reader->id, ['order_invoices' => ['GET' => true]]),
+                'Minimal invoice reader permission');
+            $reader->associateTo(1);
+            verify($db->executeS('SELECT resource, method FROM ' . _DB_PREFIX_ . 'webservice_permission
+                WHERE id_webservice_account=' . (int) $reader->id) === [['resource' => 'order_invoices', 'method' => 'GET']],
+                'Read-only fixture identity');
+            file_put_contents('/tmp/native_cart_invoice_key', $reader->key);
+        }
         file_put_contents($stateFile, json_encode(['product' => $product, 'owner' => $buyer->id,
             'order' => $order, 'voucher_count' => (int) $db->getValue('SELECT COUNT(*) FROM ' . _DB_PREFIX_ . 'cart_rule')]));
         echo $body['invoice_ref'];
@@ -189,7 +203,7 @@ if (in_array($step, ['issue', 'relay-prepare'], true)) {
 }
 
 $state = json_decode(file_get_contents($stateFile), true);
-if ($step === 'relay-verify') {
+if ($step === 'https-verify') {
     [$code, $operation] = [$argv[2], $argv[3]];
     verify(preg_match('/^[A-Z0-9]{8}$/D', $code) && preg_match('/^[a-f0-9-]{36}$/D', $operation),
         'SAV confirmed code and reservation');

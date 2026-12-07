@@ -11,6 +11,29 @@ const requestBody = z.object({
 }).strict()
 const voucher = z.object({ code: z.string().regex(shopVoucherCodePattern) })
 
+async function readVoucherResponse(response: Response, direct: boolean) {
+  if (!direct) return response.json()
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('Réponse boutique vide')
+  const body = Buffer.alloc(4096)
+  let length = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (value.length > body.length - length) {
+        await reader.cancel()
+        throw new Error('Réponse boutique trop volumineuse')
+      }
+      body.set(value, length)
+      length += value.length
+    }
+    return JSON.parse(body.toString('utf8', 0, length))
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export function shopCodeHandler(savId: number): ApiHandler {
   return withRateLimit({
     bucketPrefix: 'shop-compensation:code',
@@ -25,6 +48,7 @@ export function shopCodeHandler(savId: number): ApiHandler {
     if (!input.success) return sendError(res, 'VALIDATION_FAILED', 'Montant TTC invalide.', requestId)
     const endpoint = shopCodeConnector()
     if (!endpoint) return sendError(res, 'DEPENDENCY_DOWN', 'Émission du code indisponible.', requestId)
+    const direct = endpoint !== 'preview-function' && endpoint.direct === true
     const admin = supabaseAdmin()
     try {
       const reservation = await admin.rpc('reserve_shop_compensation', {
@@ -61,21 +85,24 @@ export function shopCodeHandler(savId: number): ApiHandler {
         response = await fetch(endpoint.url, {
           method: 'POST', headers: {
             'Content-Type': 'application/json',
-            ...(endpoint.token && { Authorization: `Bearer ${endpoint.token}` }),
+            ...(endpoint.authorization && { Authorization: endpoint.authorization }),
           },
           redirect: 'error', signal: AbortSignal.timeout(8_000), body: JSON.stringify(body),
         })
       }
       if (response.status === 400) {
-        const refusal = await response.json()
+        const refusal = await readVoucherResponse(response, direct)
         if (refusal?.errors?.[0]?.code === 22001 || refusal?.errors?.[0]?.code === '22001') {
           const state = await admin.rpc('refuse_shop_compensation', { p_reservation_id: operation.id })
           if (state.error) throw state.error
           return sendError(res, 'BUSINESS_RULE', 'La boutique a refusé la facture ou le bénéficiaire. Aucun code créé.', requestId)
         }
       }
-      if (!response.ok) throw new Error('Émission non confirmée')
-      const result = voucher.parse(await response.json())
+      if (!response.ok || (direct && response.status !== 200)) {
+        if (direct && !response.bodyUsed) await response.body?.cancel()
+        throw new Error('Émission non confirmée')
+      }
+      const result = voucher.parse(await readVoucherResponse(response, direct))
       const confirmed = await admin.rpc('confirm_shop_compensation', {
         p_reservation_id: operation.id, p_external_reference: result.code,
       })

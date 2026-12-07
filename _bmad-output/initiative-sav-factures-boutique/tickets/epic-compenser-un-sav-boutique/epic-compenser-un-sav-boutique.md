@@ -78,6 +78,12 @@ Sur une instance PrestaShop 8.2.8 neuve et isolée, module 1.3.1, le POST réel 
 - La recette avec le vrai traitement SAV, PostgreSQL jetable et PrestaShop 8.2.8 a confirmé le refus des appels non authentifiés et l’émission unique après reprise d’une réponse perdue. Le panier invité a utilisé le bon de 19,90 € et son reliquat de 15,90 €. Les ressources de recette ont été nettoyées.
 - Émission prête en recette isolée. Mise en service en attente de l’hébergement du relais, de son raccordement au SAV et du contrôle des droits et versions de la boutique cible. [Plan et preuves de recette](../../plan-relais-authentifie-bons.md)
 
+## Émission HTTPS directe préparée en local le 7 décembre 2026
+
+- Antho choisit l’appel direct depuis le SAV. Le mode `prestashop-direct` vise la même URL HTTPS que le lecteur et utilise une seconde clé, limitée à `POST sav_vouchers`. Le relais dédié reste disponible comme mode distinct.
+- Sur la boutique jetable PrestaShop 8.2.8, le compte GET a pu lire les factures et a reçu 401 sur le POST. La reprise après une réponse perdue a retrouvé le même bon de 19,90 €. Le panier invité a utilisé 4 €, puis a appliqué le reliquat de 15,90 €.
+- Mise en service en attente du contrôle du module et des droits de la boutique cible, de la configuration Vercel et d’un déploiement autorisé. [Plan et preuves de recette directe](../../plan-emission-prestashop-directe.md)
+
 ## Notes
 
 - Decision: 2026-12-03 — Premier parcours témoin en 2.1, du dossier boutique affiché au refus d’émission par le serveur. Premier code consommable en panier en 2.2.
