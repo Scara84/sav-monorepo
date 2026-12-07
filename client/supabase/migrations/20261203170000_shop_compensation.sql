@@ -20,6 +20,7 @@ CREATE TABLE shop_compensation_private.reservations (
     (CASE WHEN refused_at IS NOT NULL THEN 'refused' WHEN confirmed_at IS NOT NULL THEN 'confirmed' ELSE 'reserved' END) STORED,
   UNIQUE (mode, external_reference)
 );
+ALTER TABLE shop_compensation_private.reservations ENABLE ROW LEVEL SECURITY;
 CREATE UNIQUE INDEX shop_compensation_one_active
   ON shop_compensation_private.reservations(sav_id) WHERE refused_at IS NULL;
 REVOKE ALL ON shop_compensation_private.reservations FROM PUBLIC, anon, authenticated, service_role;

@@ -11,6 +11,7 @@ CREATE TABLE shop_compensation_private.order_recipients (
   member_id bigint NOT NULL REFERENCES public.members ON DELETE CASCADE,
   email text NOT NULL
 );
+ALTER TABLE shop_compensation_private.order_recipients ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON shop_compensation_private.order_recipients FROM PUBLIC, anon, authenticated, service_role;
 CREATE FUNCTION shop_compensation_private.capture_order_recipient()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$

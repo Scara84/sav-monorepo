@@ -376,6 +376,6 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.transition_sav_status(bigint, text, int, bigint, text) IS
-  'Valide sur avoir avec PDF, code boutique ou remboursement Stripe confirmé. La clôture est silencieuse.';
+  '[H-16] Valide sur avoir avec PDF, code boutique ou remboursement Stripe confirmé. La clôture est silencieuse.';
 
 COMMIT;

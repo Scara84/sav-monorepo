@@ -163,7 +163,9 @@ def run_suite(directory):
             assert sql(retry + "->>'external_reference'") == ref
             print(f"{first} + {second}: serialization, replay and reference recovery passed")
 
-        run(*psql, "-f", HERE.parents[1] / "migrations" / manual_migration)
+        for migration in sorted((HERE.parents[1] / "migrations").glob("*.sql")):
+            if migration.name >= manual_migration:
+                run(*psql, "-f", migration)
         run(*psql, "-f", HERE / "manual_shop_refund.test.sql")
 
 
