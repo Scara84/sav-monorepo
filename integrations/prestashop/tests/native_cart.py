@@ -5,6 +5,7 @@ prestashop/prestashop:8.2.8-8.1-apache and mariadb:10.11. The host downloads the
 two public translation packs. Containers use a new internal network, no published
 ports, disposable data, and no existing shop configuration.
 """
+import argparse
 from contextlib import ExitStack
 from pathlib import Path
 import os
@@ -20,7 +21,7 @@ SHOP_IMAGE = "prestashop/prestashop:8.2.8-8.1-apache"
 DB_IMAGE = "mariadb:10.11"
 
 
-def exercise(directory, cleanup):
+def install_shop(directory, cleanup, subnet):
     sockets = [Path("/var/run/docker.sock"), Path.home() / ".docker/run/docker.sock",
                Path.home() / ".colima/default/docker.sock"]
     socket = next((path for path in sockets if path.is_socket()), None)
@@ -30,10 +31,10 @@ def exercise(directory, cleanup):
     docker_config.mkdir()
     client_env = {"PATH": os.defpath, "HOME": str(directory)}
 
+    command = [shutil.which("docker"), "--config", str(docker_config), "-H", f"unix://{socket}"]
+
     def docker(*args, check=True):
-        return subprocess.run([shutil.which("docker"), "--config", str(docker_config),
-                               "-H", f"unix://{socket}", *args], check=check, capture_output=True,
-                              text=True, env=client_env)
+        return subprocess.run([*command, *args], check=check, capture_output=True, text=True, env=client_env)
 
     docker("image", "inspect", "--format", "{{.Id}}", SHOP_IMAGE, DB_IMAGE)
     prefix = "sav-cart-" + uuid.uuid4().hex[:12]
@@ -57,7 +58,8 @@ def exercise(directory, cleanup):
         for source, target in [(pack, f"sf-{locale}.zip"), (marker, f"{iso}.gzip")]:
             packs.extend(["-v", f"{source}:/var/www/html/translations/{target}:ro"])
 
-    docker("network", "create", "--internal", prefix)
+    subnet_options = ["--subnet", subnet] if subnet else []
+    docker("network", "create", "--internal", *subnet_options, prefix)
     cleanup.callback(docker, "network", "rm", prefix, check=False)
 
     def container(name, image, settings, *mounts):
@@ -82,14 +84,23 @@ def exercise(directory, cleanup):
     docker("exec", "-u", "www-data", shop, "php", "bin/console", "prestashop:module", "install", "savvouchers")
     docker("cp", str(HERE / "native_cart_fixture.php"), f"{shop}:/tmp/native_cart_fixture.php")
     docker("cp", str(HERE / "native_original_payment.php"), f"{shop}:/tmp/native_original_payment.php")
-    for step in ["issue", "wrong", "consume", "wrong-residual", "residual", "spent", "original-payment"]:
-        result = docker("exec", "-u", "www-data", shop, "php", "-d", "zend.exception_ignore_args=1",
-                        "/tmp/native_cart_fixture.php", step, check=False)
-        if result.returncode:
-            raise RuntimeError(f"Native cart assertion failed at {step}: {result.stdout.strip()}")
-        print(f"{step}: passed", flush=True)
+    return shop, docker, command, client_env
+
+
+def cart_step(docker, shop, step, *args):
+    result = docker("exec", "-u", "www-data", shop, "php", "-d", "zend.exception_ignore_args=1",
+                    "/tmp/native_cart_fixture.php", step, *args, check=False)
+    if result.returncode:
+        raise RuntimeError(f"Native cart assertion failed at {step}: {result.stdout.strip()}")
+    print(f"{step}: passed", flush=True)
+    return result.stdout.strip()
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--subnet", help="Unused private subnet for the internal test network")
+    options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="sav-cart-") as directory, ExitStack() as cleanup:
-        exercise(Path(directory), cleanup)
+        shop, docker, _, _ = install_shop(Path(directory), cleanup, options.subnet)
+        for step in ["issue", "wrong", "consume", "wrong-residual", "residual", "spent", "original-payment"]:
+            cart_step(docker, shop, step)

@@ -10,7 +10,19 @@ Pour un ancien dossier dont l’adresse de commande ne peut pas être établie, 
 
 ## Bons de réduction
 
-Installer le module `savvouchers` sur la boutique de recette. Le lecteur de factures et la création de bons utilisent des autorisations distinctes. `SHOP_CODE_CONNECTOR_URL` désigne le relais local qui transmet le POST JSON à la ressource PrestaShop `sav_vouchers` et restitue son statut et son JSON. Accorder uniquement le POST sur cette ressource pour cette connexion.
+Le SAV transmet chaque réservation à un relais serveur dédié. Le relais utilise un compte Webservice propre, associé à une seule boutique, avec le seul droit `POST` sur `sav_vouchers`. Le lecteur de factures conserve son compte distinct.
+
+| Serveur | Variable | Réglage |
+| --- | --- | --- |
+| SAV | `SHOP_CODE_CONNECTOR_URL` | URL HTTPS du relais, chemin exact `/sav-vouchers` |
+| SAV et relais | `SHOP_CODE_RELAY_TOKEN` | Même jeton aléatoire dédié, au moins 32 octets encodés en base64url, injecté par le gestionnaire de secrets de chaque hébergeur |
+| Relais | `SHOP_VOUCHER_PRESTASHOP_API_URL` | URL HTTPS canonique du webservice de la boutique, terminée par `/api` |
+| Relais | `SHOP_VOUCHER_PRESTASHOP_KEY` | Clé PrestaShop dédiée à l’émission |
+| Relais | `PORT` | Port HTTP interne fourni par l’hébergeur, `8080` par défaut |
+
+Préparer le compte dans **PrestaShop → Paramètres avancés → Webservice** et contrôler le module dans **Modules → Gestionnaire de modules**. Exécuter `node integrations/prestashop/voucher-relay.mjs` avec Node.js 22 derrière le frontal HTTPS de l’hébergeur. Réserver le port HTTP aux échanges avec ce frontal, qui transmet l’en-tête `Authorization` et écarte les corps de demande et cet en-tête des journaux. Configurer le SAV dans **Vercel → projet SAV → Settings → Environment Variables**. Chaque environnement doit avoir sa propre boutique et ses propres identifiants. Le processus du relais échoue au démarrage si sa configuration est invalide.
+
+Le relais accepte le `POST` JSON uniquement avec le jeton du SAV et vise une seule URL PrestaShop configurée. Il refuse les redirections, renvoie uniquement le code confirmé ou le refus explicite `22001`, et signale les autres réponses comme incertaines. En cas d’interruption le SAV reprend la même réservation et le module restitue le même code. Le mode de recette avec relais HTTP en boucle locale et le mode `preview-function` restent disponibles.
 
 ## Anciens remboursements automatiques de test
 

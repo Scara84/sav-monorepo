@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, expect, it, vi } from 'vitest'
 import { shopCodeHandler } from '../../../api/_lib/shop-compensation/code-handler'
@@ -108,6 +111,49 @@ it('retrouve le code boutique après perte de réponse', async () => {
   expect(reserved.status).toBe('reserved')
   expect((await d.request('shop_code')).jsonBody).toEqual({ code: codes.get(reserved.id)?.code })
   expect(codes.size).toBe(1)
+})
+
+const relayDir = process.env.SAV_FIXTURE_RELAY_DIR
+it.runIf(!!relayDir)('reprend la réservation par le vrai relais HTTPS et la boutique PrestaShop native', async () => {
+  const invoice = process.env.SAV_FIXTURE_INVOICE
+  const relayUrl = process.env.SHOP_CODE_CONNECTOR_URL
+  if (!relayDir || !relayUrl || !invoice || !/^#IN[0-9]+$/.test(invoice)) throw new Error('Recette native absente')
+  for (const authorization of [undefined, 'Bearer ' + 'x'.repeat(43)]) {
+    const denied = await fetch(relayUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(authorization && { Authorization: authorization }) },
+      body: JSON.stringify({ operation_id: randomUUID(), invoice_ref: invoice,
+        beneficiary_email: 'beneficiary@example.test', amount_cents: 1990 }),
+      signal: AbortSignal.timeout(3000),
+    })
+    expect(denied.status).toBe(401)
+    await denied.body?.cancel()
+  }
+  const d = await dossier()
+  await sql(`
+    UPDATE members SET email='beneficiary@example.test' WHERE id=(SELECT member_id FROM sav WHERE id=${d.id});
+    UPDATE sav SET invoice_ref='${invoice}' WHERE id=${d.id};
+    DELETE FROM sav_lines WHERE sav_id=${d.id};
+    INSERT INTO sav_lines(sav_id, product_name_snapshot, product_code_snapshot, position,
+      qty_requested, unit_requested, qty_invoiced, unit_invoiced, qty_arbitrated,
+      unit_price_ttc_cents, vat_rate_bp_snapshot)
+      VALUES (${d.id}, 'Fixture', 'Fixture', 1, 1, 'piece', 1, 'piece', 1, 1990, 0);
+  `)
+  const body = { amountCents: 1990 }
+  const interrupted = await d.request('shop_code', body)
+  expect(interrupted.statusCode, JSON.stringify(interrupted.jsonBody)).toBe(503)
+  const reserved = await d.state()
+  expect(reserved.status).toBe('reserved')
+  const lost = JSON.parse(await readFile(join(relayDir, 'lost-response'), 'utf8'))
+  expect(lost.code).toMatch(/^[A-Z0-9]{8}$/)
+
+  const replay = await d.request('shop_code', body)
+  expect(replay.statusCode, JSON.stringify(replay.jsonBody)).toBe(200)
+  expect(replay.jsonBody).toEqual({ code: lost.code })
+  expect(await d.state()).toMatchObject({ id: reserved.id, status: 'confirmed', external_reference: lost.code })
+  expect(await d.count()).toBe(1)
+  expect(await sql(`SELECT count(*) FROM email_outbox WHERE sav_id=${d.id}`)).toBe('0')
+  await writeFile(join(relayDir, 'confirmed'), `${lost.code} ${reserved.id}\n`)
 })
 
 it('confirme simultanément deux fois avec une seule notification et aucun appel paiement', async () => {

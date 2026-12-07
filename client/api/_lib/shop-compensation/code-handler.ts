@@ -58,8 +58,11 @@ export function shopCodeHandler(savId: number): ApiHandler {
         if (issued.error && !(issued.error.context instanceof Response)) throw issued.error
         response = issued.error ? issued.error.context : Response.json(issued.data)
       } else {
-        response = await fetch(endpoint, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+        response = await fetch(endpoint.url, {
+          method: 'POST', headers: {
+            'Content-Type': 'application/json',
+            ...(endpoint.token && { Authorization: `Bearer ${endpoint.token}` }),
+          },
           redirect: 'error', signal: AbortSignal.timeout(8_000), body: JSON.stringify(body),
         })
       }

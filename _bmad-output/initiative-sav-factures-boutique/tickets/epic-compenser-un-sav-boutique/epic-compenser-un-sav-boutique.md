@@ -47,6 +47,37 @@ L’epic 1 fournit l’origine, la facture et les lignes du dossier. Cette dépe
 - Initiative et exigences R5 à R8 dans `../../initiative-sav-factures-boutique.md`.
 - Accord d’Antho dans `../../sources/compensation-boutique.md`.
 
+## Recette de clôture en preview
+
+- Le 7 décembre 2026 à 11 h 04 (Paris), l’action « Clôturer » sur la fiche opérateur de SAV-2026-00004 (FA000742) passe le dossier à « Clos ». Après rechargement, le statut persiste et l’historique affiche `validated → closed`.
+- La base locale de recette correspond au dossier et à l’horodatage de clôture affichés en preview. Le registre contient une seule compensation confirmée, HIRUMPG1 de 13,90 €. La file d’envoi contient un seul message `sav_shop_voucher`, envoyé à 10 h 20 avec zéro relance. Antho a confirmé la réception du bon PDF. La clôture ne crée aucune seconde compensation ni aucun second envoi dans le SAV.
+- Clôture administrative du parcours bon boutique validée en preview. Le plan de 2.4 conserve le contrôle du remboursement via le relais Stripe sandbox et les vérifications de mise en service.
+
+## Verdict avant mise en service du 7 décembre 2026
+
+Branche `codex/sav-factures-prestashop`, révision locale `940372f`. Mise en service bloquée. La recette de SAV-2026-00004 avec HIRUMPG1 s’appuyait sur la boutique locale via un relais temporaire fermé depuis. Aucun accès de production utilisable en lecture n’a été trouvé dans les intégrations ou sessions ouvertes. La boutique cible, l’état de son webservice, la version installée et les droits réels restent non observés.
+
+### Lecture des factures — À confirmer
+
+- Le serveur Vercel doit joindre directement l’URL HTTPS canonique du webservice de la boutique (`/api`, sans redirection) via `PRESTASHOP_API_URL`. `PRESTASHOP_API_KEY` désigne la clé dédiée. Le lecteur demande uniquement `GET` sur `order_invoices`, `orders`, `customers`, `order_details` et `taxes`. La TVA automatique dépend de `taxes`. Le lecteur filtre sur le numéro, vérifie l’adresse du client et ne retient que les lignes de la facture.
+- Dans le back-office PrestaShop, **Paramètres avancés → Webservice**, vérifier que le service est actif et que le compte de lecture est limité à ces cinq droits et à la boutique voulue. Dans **Vercel → projet SAV → Settings → Environment Variables → Production**, vérifier la cible et la présence de la clé dédiée. Utiliser une intégration autorisée pour le diagnostic depuis le déploiement, en limitant la restitution à l’hôte, à la boutique et aux méthodes autorisées. Sur une facture témoin explicitement autorisée, confirmer la référence imprimée, la correspondance e-mail et les lignes TTC/TVA, sans soumettre de dossier.
+
+### Émission des bons via savvouchers — Bloqué
+
+- `SHOP_CODE_CONNECTOR_URL` accepte une adresse HTTP sur la boucle locale du serveur. Le mode `preview-function` invoque `sav-voucher` via Supabase et est réservé à Vercel Preview. Le test confirme le refus HTTP 503 en production avant réservation pour ce mode. Une URL HTTPS distante est également refusée par le code actuel. La configuration seule ne fournit donc pas de relais distant utilisable depuis Vercel Production.
+- Prévoir un relais serveur durable et authentifié, joignable depuis Vercel Production et compatible avec le SAV. Le relais doit transmettre le POST JSON à l’URL HTTPS canonique `/api/sav_vouchers?output_format=JSON` et restituer le statut et le JSON du module pour préserver les reprises. Dans **Modules → Gestionnaire de modules**, relever l’état actif de `savvouchers`, sa version attendue `1.3.1` et la compatibilité avec PrestaShop `8.2.x`, la surcharge `CartRule` et les modules effectivement installés. Dans **Paramètres avancés → Webservice**, vérifier un compte distinct, `POST` uniquement sur `sav_vouchers`, associé à une seule boutique. Le module refuse `GET` et `HEAD` sur cette ressource. La matrice des droits et les métadonnées peuvent être contrôlées en lecture. Elles ne prouvent pas le passage effectif du POST, son interprétation par le module ni l’application en panier. Rejouer ces étapes via le futur relais sur une copie isolée fidèle à la production, avec la référence actuellement imprimée par la boutique.
+
+Sur une instance PrestaShop 8.2.8 neuve et isolée, module 1.3.1, le POST réel du banc avec un compte jetable limité à `sav_vouchers:POST` a créé un code. Le rejeu a rendu le même code. Le panier invité a vérifié le bénéficiaire et le reliquat. Les sept étapes natives, le contrat PHP et les 51 tests ciblés SAV ont réussi. L’essai natif a utilisé un sous-réseau dédié après l’échec de l’allocation Docker automatique. Le banc a été nettoyé. Aucun défaut d’exécution reproduit sur les parcours isolés et aucun changement applicatif. Le raccordement de production reste à réaliser.
+
+- [Configuration Webservice PrestaShop](https://devdocs.prestashop-project.org/8/webservice/tutorials/creating-access/)
+- [Variables d’environnement Vercel](https://vercel.com/docs/environment-variables/managing-environment-variables)
+
+## Relais authentifié préparé en local le 7 décembre 2026
+
+- Le SAV peut appeler le nouveau relais en HTTPS avec un jeton dédié. La clé Webservice limitée à `POST sav_vouchers` est portée par le relais seul. Le mode temporaire décrit dans le verdict de `940372f` reste réservé à la preview.
+- La recette avec le vrai traitement SAV, PostgreSQL jetable et PrestaShop 8.2.8 a confirmé le refus des appels non authentifiés et l’émission unique après reprise d’une réponse perdue. Le panier invité a utilisé le bon de 19,90 € et son reliquat de 15,90 €. Les ressources de recette ont été nettoyées.
+- Émission prête en recette isolée. Mise en service en attente de l’hébergement du relais, de son raccordement au SAV et du contrôle des droits et versions de la boutique cible. [Plan et preuves de recette](../../plan-relais-authentifie-bons.md)
+
 ## Notes
 
 - Decision: 2026-12-03 — Premier parcours témoin en 2.1, du dossier boutique affiché au refus d’émission par le serveur. Premier code consommable en panier en 2.2.

@@ -114,7 +114,7 @@ if ($step === 'original-payment') {
     exit;
 }
 
-if ($step === 'issue') {
+if (in_array($step, ['issue', 'relay-prepare'], true)) {
     foreach (['PS_MAIL_METHOD' => Mail::METHOD_DISABLE, 'PS_GUEST_CHECKOUT_ENABLED' => 1,
         'PS_WEBSERVICE' => 1, 'PS_CART_RULE_FEATURE_ACTIVE' => 1] as $setting => $value) {
         Configuration::updateValue($setting, $value);
@@ -127,6 +127,10 @@ if ($step === 'issue') {
     verify(WebserviceKey::setPermissionForAccount($key->id, ['sav_vouchers' => ['POST' => true]]),
         'Fixture webservice permission');
     $key->associateTo(1);
+    $db = Db::getInstance();
+    verify($db->executeS('SELECT resource, method FROM ' . _DB_PREFIX_ . 'webservice_permission
+        WHERE id_webservice_account=' . (int) $key->id) === [['resource' => 'sav_vouchers', 'method' => 'POST']],
+        'Minimal webservice permission');
     $product = createProduct();
     $buyer = createGuest($ownerEmail);
     $order = placeOrder(createCart($context, $buyer, $product, 6));
@@ -134,6 +138,14 @@ if ($step === 'issue') {
     verify($number > 0, 'Native invoice missing');
     $body = ['operation_id' => 'c63a5702-a612-4d08-9eb3-4fefa4795be1', 'invoice_ref' => sprintf('#IN%06d', $number),
         'beneficiary_email' => $ownerEmail, 'amount_cents' => 1990];
+    if ($step === 'relay-prepare') {
+        umask(0077);
+        file_put_contents('/tmp/native_cart_webservice_key', $key->key);
+        file_put_contents($stateFile, json_encode(['product' => $product, 'owner' => $buyer->id,
+            'order' => $order, 'voucher_count' => (int) $db->getValue('SELECT COUNT(*) FROM ' . _DB_PREFIX_ . 'cart_rule')]));
+        echo $body['invoice_ref'];
+        exit;
+    }
     $issued = issueRequest($key->key, $body, 200);
     verify(preg_match('/^[A-Z0-9]{8}$/D', $issued['code']) && $issued === issueRequest($key->key, $body, 200), 'Idempotent issuance');
     $rule = new CartRule(CartRule::getIdByCode($issued['code']));
@@ -177,6 +189,26 @@ if ($step === 'issue') {
 }
 
 $state = json_decode(file_get_contents($stateFile), true);
+if ($step === 'relay-verify') {
+    [$code, $operation] = [$argv[2], $argv[3]];
+    verify(preg_match('/^[A-Z0-9]{8}$/D', $code) && preg_match('/^[a-f0-9-]{36}$/D', $operation),
+        'SAV confirmed code and reservation');
+    $db = Db::getInstance();
+    $row = $db->getRow("SELECT operation_id, root_code FROM " . _DB_PREFIX_ . "sav_voucher");
+    verify($row === ['operation_id' => $operation, 'root_code' => $code]
+        && (int) $db->getValue('SELECT COUNT(*) FROM ' . _DB_PREFIX_ . 'sav_voucher') === 1,
+        'One native issuance for the SAV reservation');
+    verify((int) $db->getValue('SELECT COUNT(*) FROM ' . _DB_PREFIX_ . 'cart_rule') === $state['voucher_count'] + 1,
+        'One native cart rule');
+    $rule = new CartRule(CartRule::getIdByCode($code));
+    $expectedName = 'Compensation SAV – ' . (new Order($state['order']))->reference . ' – Test Fixture';
+    foreach (Language::getIDs(false) as $languageId) {
+        verify($rule->name[$languageId] === $expectedName, 'Voucher label must identify the order and customer');
+    }
+    $state['code'] = $code;
+    file_put_contents($stateFile, json_encode($state));
+    exit;
+}
 $wrongEmail = in_array($step, ['wrong', 'wrong-residual'], true);
 $isResidual = in_array($step, ['residual', 'wrong-residual'], true);
 $guest = createGuest($wrongEmail ? $otherEmail : $ownerEmail);

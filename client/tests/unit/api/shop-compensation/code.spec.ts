@@ -24,6 +24,7 @@ async function issue(body: unknown = { amountCents: 1990 }) {
 beforeEach(() => {
   rpc.mockReset()
   vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'http://127.0.0.1:12345/api/sav_vouchers')
+  vi.stubEnv('SHOP_CODE_RELAY_TOKEN', '')
 })
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
@@ -48,10 +49,39 @@ describe('émission du code pour un dossier arbitré', () => {
     expect(rpc).not.toHaveBeenCalled()
   })
 
-  it('refuse un relais absent ou externe avant toute écriture', async () => {
-    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'https://example.invalid')
+  it('refuse un relais HTTPS sans authentification avant toute écriture', async () => {
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'https://example.invalid/sav-vouchers')
     expect((await issue()).statusCode).toBe(503)
     expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it.each(['http://example.invalid/sav-vouchers', 'https://example.invalid/other',
+    'https://example.invalid/sav-vouchers?redirect=1'])('refuse la cible %s même avec un jeton', async (url) => {
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', url)
+    vi.stubEnv('SHOP_CODE_RELAY_TOKEN', 'A'.repeat(43))
+    expect((await issue()).statusCode).toBe(503)
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('transmet la réservation au relais HTTPS authentifié en production', async () => {
+    const url = 'https://example.invalid/sav-vouchers'
+    const token = 'A'.repeat(43)
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', url)
+    vi.stubEnv('SHOP_CODE_RELAY_TOKEN', token)
+    vi.stubEnv('VERCEL_ENV', 'production')
+    rpc.mockResolvedValue({ data: op })
+    const post = vi.fn(async () => Response.json({ code: 'WICAR4W1' }))
+    vi.stubGlobal('fetch', post)
+
+    expect((await issue()).jsonBody).toEqual({ code: 'WICAR4W1' })
+    expect(post).toHaveBeenCalledWith(new URL(url), expect.objectContaining({
+      method: 'POST', redirect: 'error', headers: {
+        'Content-Type': 'application/json', Authorization: `Bearer ${token}`,
+      }, body: JSON.stringify({
+        operation_id: op.id, invoice_ref: op.invoice_ref,
+        beneficiary_email: op.beneficiary_email, amount_cents: op.amount_cents,
+      }),
+    }))
   })
 
   it.each([['SHOP_COMPENSATION_FORBIDDEN',403],['SHOP_COMPENSATION_CONFLICT',409],
