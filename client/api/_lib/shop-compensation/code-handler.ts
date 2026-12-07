@@ -50,12 +50,19 @@ export function shopCodeHandler(savId: number): ApiHandler {
         if (replay.error) throw replay.error
         return res.status(200).json({ code: operation.external_reference })
       }
-      const response = await fetch(endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        redirect: 'error', signal: AbortSignal.timeout(8_000),
-        body: JSON.stringify({ operation_id: operation.id, invoice_ref: operation.invoice_ref,
-          beneficiary_email: operation.beneficiary_email, amount_cents: operation.amount_cents }),
-      })
+      const body = { operation_id: operation.id, invoice_ref: operation.invoice_ref,
+        beneficiary_email: operation.beneficiary_email, amount_cents: operation.amount_cents }
+      let response: Response
+      if (endpoint === 'preview-function') {
+        const issued = await admin.functions.invoke('sav-voucher', { body })
+        if (issued.error && !(issued.error.context instanceof Response)) throw issued.error
+        response = issued.error ? issued.error.context : Response.json(issued.data)
+      } else {
+        response = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          redirect: 'error', signal: AbortSignal.timeout(8_000), body: JSON.stringify(body),
+        })
+      }
       if (response.status === 400) {
         const refusal = await response.json()
         if (refusal?.errors?.[0]?.code === 22001 || refusal?.errors?.[0]?.code === '22001') {

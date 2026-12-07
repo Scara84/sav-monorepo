@@ -3,10 +3,11 @@ import { shopCodeHandler } from '../../../../api/_lib/shop-compensation/code-han
 import { mockReq, mockRes } from '../_lib/test-helpers'
 import type { ApiHandler } from '../../../../api/_lib/types'
 
+const invoke = vi.hoisted(() => vi.fn())
 const rpc = vi.hoisted(() => vi.fn())
 vi.mock('../../../../api/_lib/middleware/with-rate-limit', () => ({ withRateLimit: () => (handler: ApiHandler) => handler }))
 vi.mock('../../../../api/_lib/clients/supabase-admin', () => ({
-  supabaseAdmin: () => ({ rpc, from: () => ({ select: () => ({ eq: () => ({
+  supabaseAdmin: () => ({ rpc, functions: { invoke }, from: () => ({ select: () => ({ eq: () => ({
     single: async () => ({ data: { invoice_ref: '#FA000995', member: { email: 'guest@example.invalid' } } }),
   }) }) }) }),
 }))
@@ -27,6 +28,21 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 describe('émission du code pour un dossier arbitré', () => {
+  it('réserve le relais de recette aux previews et transmet la réservation authentifiée', async () => {
+    vi.stubEnv('SHOP_CODE_CONNECTOR_URL', 'preview-function')
+    vi.stubEnv('VERCEL_ENV', 'production')
+    expect((await issue()).statusCode).toBe(503)
+    expect(rpc).not.toHaveBeenCalled()
+    vi.stubEnv('VERCEL_ENV', 'preview')
+    rpc.mockResolvedValue({ data: op })
+    invoke.mockResolvedValue({ data: { code: 'WICAR4W1' }, error: null })
+    expect((await issue()).jsonBody).toEqual({ code: 'WICAR4W1' })
+    expect(invoke).toHaveBeenCalledWith('sav-voucher', { body: {
+      operation_id: op.id, invoice_ref: op.invoice_ref,
+      beneficiary_email: op.beneficiary_email, amount_cents: op.amount_cents,
+    } })
+  })
+
   it('refuse une surcharge de bénéficiaire avant toute réservation', async () => {
     expect((await issue({ amountCents: 1990, email: 'other@example.invalid' })).statusCode).toBe(400)
     expect(rpc).not.toHaveBeenCalled()
