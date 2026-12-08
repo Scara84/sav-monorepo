@@ -1631,7 +1631,15 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <template v-else-if="sav.compensation">
               <dd>{{ sav.compensation.mode === 'shop_code' ? 'Code de réduction' : 'Remboursement Stripe' }} · {{ formatEur(sav.compensation.amountCents) }} TTC</dd>
               <dd>{{ compensationLabels[sav.compensation.status] }}</dd>
-              <dd v-if="sav.compensation.externalReference">Référence {{ sav.compensation.externalReference }}</dd>
+              <dd v-if="sav.compensation.externalReference">
+                Référence {{ sav.compensation.externalReference }}
+                <a
+                  v-if="sav.compensation.mode === 'shop_code' && sav.compensation.status === 'confirmed'"
+                  :href="`/api/sav/${sav.id}/shop-code/pdf`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >Ouvrir le PDF du bon</a>
+              </dd>
             </template>
             <template v-else>
               <dd v-if="!canIssueShopCode">Code de réduction indisponible</dd>

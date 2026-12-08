@@ -239,6 +239,13 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     await router.isReady()
     const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
     await flushPromises()
+    const pdf = wrapper.find('a[href="/api/sav/1/shop-code/pdf"]')
+    expect(pdf.exists()).toBe(kind === 'code confirmé')
+    if (kind === 'code confirmé') {
+      expect(pdf.text()).toBe('Ouvrir le PDF du bon')
+      expect(pdf.attributes('target')).toBe('_blank')
+      expect(pdf.attributes('rel')).toContain('noopener')
+    }
     const validate = wrapper.get('[data-testid="sav-validate-btn"]')
     expect(validate.attributes('disabled')).toBeUndefined()
     if (kind === 'remboursement confirmé') expect(wrapper.text()).toContain('justificatif du remboursement simulé')
@@ -268,25 +275,27 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
       if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
       if (String(input).endsWith('/shop-code') && init?.method === 'POST') {
         calls.push(JSON.parse(String(init.body)))
-        return jsonResponse(200, { code: 'SAV-TEST' })
+        return jsonResponse(200, { code: 'AB12CD34' })
       }
       return jsonResponse(200, makeSavPayload({
         status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true,
         compensation: { mode: 'shop_code', status: calls.length ? 'confirmed' : 'reserved',
-          amountCents: 750, externalReference: calls.length ? 'SAV-TEST' : null },
+          amountCents: 750, externalReference: calls.length ? 'AB12CD34' : null },
       }))
     })
     const router = makeRouter()
     await router.push('/admin/sav/1')
     const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
     await flushPromises()
+    expect(wrapper.find('a[href$="/shop-code/pdf"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Montant réservé')
     expect(wrapper.find('[data-testid="sav-validate-btn"]').exists()).toBe(false)
     await wrapper.findAll('button').find(btn => btn.text().includes('Reprendre l’émission du code'))!.trigger('click')
     await flushPromises()
     expect(calls).toEqual([{ amountCents: 750 }])
     expect(wrapper.text()).toContain('Compensation confirmée')
-    expect(wrapper.text()).toContain('Référence SAV-TEST')
+    expect(wrapper.text()).toContain('Référence AB12CD34')
+    expect(wrapper.get('a[href="/api/sav/1/shop-code/pdf"]').text()).toBe('Ouvrir le PDF du bon')
     wrapper.unmount()
   })
 

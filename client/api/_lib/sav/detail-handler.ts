@@ -36,7 +36,7 @@ const SAV_SELECT = `
   total_amount_cents, tags, assigned_to,
   received_at, taken_at, validated_at, closed_at, cancelled_at, created_at, updated_at,
   metadata,
-  member:members!inner ( id, first_name, last_name, email, identity_source, is_group_manager, group_id ),
+  member:members!inner ( id, first_name, last_name, email, anonymized_at, identity_source, is_group_manager, group_id ),
   group:groups ( id, name ),
   assignee:operators!sav_assigned_to_fkey ( id, display_name, email ),
   lines:sav_lines ( id, product_id, product_code_snapshot, product_name_snapshot,
@@ -66,6 +66,7 @@ const AUDIT_SELECT = `
 `.trim()
 
 interface DetailMember {
+  anonymized_at: string | null
   id: number
   identity_source: string
   email: string
@@ -432,7 +433,7 @@ function buildCoreHandler(savId: number): ApiHandler {
             mode: data.mode,
             amountCents: data.amount_cents,
             status: data.status,
-            externalReference: data.external_reference,
+            externalReference: data.mode === 'shop_code' && row.member?.anonymized_at ? null : data.external_reference,
             ...(data.refund_blocks_closure === true && { refundBlocksClosure: true }),
             ...(data.mode === 'stripe_refund' && {
               manualRefund: data.manual_test_mode != null,
