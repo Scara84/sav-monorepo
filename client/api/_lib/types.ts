@@ -34,7 +34,7 @@ export interface ApiResponse {
   setHeader: (name: string, value: string | number) => ApiResponse
   /** Append multi-value headers (e.g. two Set-Cookie). Native Node ServerResponse.appendHeader (Node 18+). */
   appendHeader: (name: string, value: string | readonly string[]) => ApiResponse
-  end: (chunk?: string) => void
+  end: (chunk?: string | Buffer) => void
   getHeader: (name: string) => string | number | string[] | undefined
 }
 

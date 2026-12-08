@@ -357,6 +357,11 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     expect(body.data.sav.member?.firstName).toBe('Jean')
     expect(body.data.comments).toHaveLength(1)
     expect(body.data.auditTrail[0]?.actorSystem).toBe('webhook-capture')
+    db.savRow.member = { ...oldMember, anonymized_at: '2026-12-08T10:00:00Z' }
+    const erased = mockRes()
+    await handler(req('1'), erased)
+    expect(erased.jsonBody).toMatchObject({ data: { sav: { compensation: { externalReference: null } } } })
+
     db.compensationReadError = true
     const degraded = mockRes()
     await handler(req(['1']), degraded)
