@@ -207,6 +207,14 @@ describe('PATCH /api/sav/:id/status (Story 3.5)', () => {
     expect(body.data.emailOutboxId).toBeNull()
   })
 
+  it('refuse la clôture avant livraison du justificatif manuel', async () => {
+    rpcMock.error = { code: 'P0001', message: 'SHOP_REFUND_DELIVERY_PENDING' }
+    const res = mockRes()
+    await handler(statusReq(1, { status: 'closed', version: 3 }), res)
+    expect(res.statusCode).toBe(422)
+    expect(res.jsonBody).toMatchObject({ error: { details: { code: 'SHOP_REFUND_DELIVERY_PENDING' } } })
+  })
+
   it('422 LINES_BLOCKED sur validation', async () => {
     rpcMock.error = { code: 'P0001', message: 'LINES_BLOCKED|ids={1,2,3}' }
     const res = mockRes()

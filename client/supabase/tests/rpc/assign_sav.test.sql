@@ -26,7 +26,7 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('assign-4-0b-m@example.com', 'RPC40bAssign')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

@@ -11,6 +11,8 @@ import {
   PennylaneUnauthorizedError,
   PennylaneUpstreamError,
 } from './_lib/clients/pennylane'
+import { findShopInvoice } from './_lib/clients/prestashop'
+import { invoiceSource } from '../shared/invoice-reference'
 import { ensureFolderExists, createUploadSession } from './_lib/onedrive-ts'
 import { sanitizeFilename, sanitizeSavDossier } from './_lib/sanitize-ts'
 import { isMimeAllowed } from './_lib/mime-ts'
@@ -19,7 +21,7 @@ import { formatErrors } from './_lib/middleware/with-validation'
 import type { ApiHandler, ApiRequest } from './_lib/types'
 
 /**
- * Story 5.7 AC #1 — `/api/invoices/lookup` (Pennylane V2 lookup, endpoint
+ * `/api/invoices/lookup` (Pennylane V2 ou PrestaShop selon la référence, endpoint
  * back-office anonyme — a remplacé l'ancien lookup Make scenario 3197846
  * retiré au cutover 2026-04-28).
  *
@@ -29,7 +31,7 @@ import type { ApiHandler, ApiRequest } from './_lib/types'
  * Anonymous (pas d'auth, pas de cookie). Protections :
  *   - rate-limit 5 req/min/IP (volumétrie pic Fruitstock ~10 SAV/jour ;
  *     5/min largement suffisant, marge 720× sur le pic légitime)
- *   - validation Zod stricte du format `F-YYYY-NNNNN` (refuse les hashids
+ *   - validation stricte des formats de facture reconnus (refuse les hashids
  *     legacy 10-chars que pourrait envoyer un bot scanner)
  *   - logs hashés (jamais le numéro/email en clair)
  *   - `Cache-Control: no-store` (interdit cache CDN — évite la fuite
@@ -79,10 +81,7 @@ const folderShareBodySchema = z.object({
 })
 
 const lookupQuerySchema = z.object({
-  invoiceNumber: z
-    .string()
-    .regex(/^F-\d{4}-\d{1,8}$/, 'Format attendu : F-YYYY-NNNNN')
-    .max(32),
+  invoiceNumber: z.string().max(32),
   email: z.string().email().max(254),
 })
 
@@ -123,7 +122,8 @@ const lookupCore: ApiHandler = async (req, res) => {
     invoiceNumber: rawInvoice ?? '',
     email: (rawEmail ?? '').toLowerCase().trim(),
   })
-  if (!parse.success) {
+  const source = invoiceSource(rawInvoice ?? '')
+  if (!parse.success || !source) {
     logger.info('invoice.lookup.validation_failed', {
       requestId,
       ms: Date.now() - start,
@@ -137,82 +137,51 @@ const lookupCore: ApiHandler = async (req, res) => {
 
   logger.info('invoice.lookup.received', { requestId, invoiceNumberHash, emailHash })
 
-  res.setHeader('Cache-Control', 'no-store')
-
   let invoice
   try {
-    invoice = await findInvoiceByNumber(invoiceNumber)
-  } catch (err) {
-    const ms = Date.now() - start
-    if (err instanceof PennylaneTimeoutError) {
-      logger.warn('invoice.lookup.failed', {
-        requestId,
-        reason: 'pennylane_timeout',
-        invoiceNumberHash,
-        ms,
-      })
-      res.setHeader('Retry-After', '30')
-      sendError(res, 'DEPENDENCY_DOWN', 'Service Pennylane indisponible', requestId)
-      return
+    invoice =
+      source === 'prestashop'
+        ? await findShopInvoice(invoiceNumber, email)
+        : await findInvoiceByNumber(invoiceNumber)
+  } catch (error) {
+    let reason = 'prestashop_read_failed'
+    if (source === 'pennylane') {
+      if (error instanceof PennylaneTimeoutError) reason = 'pennylane_timeout'
+      else if (error instanceof PennylaneUnauthorizedError) reason = 'pennylane_unauthorized'
+      else if (error instanceof PennylaneUpstreamError) reason = 'pennylane_upstream'
+      else reason = 'config_error'
     }
-    if (err instanceof PennylaneUnauthorizedError) {
-      logger.error('invoice.lookup.failed', {
-        requestId,
-        reason: 'pennylane_unauthorized',
-        invoiceNumberHash,
-        ms,
-      })
-      res.setHeader('Retry-After', '30')
-      sendError(res, 'DEPENDENCY_DOWN', 'Service Pennylane indisponible', requestId)
-      return
-    }
-    if (err instanceof PennylaneUpstreamError) {
-      logger.error('invoice.lookup.failed', {
-        requestId,
-        reason: 'pennylane_upstream',
-        upstreamStatus: err.status,
-        invoiceNumberHash,
-        ms,
-      })
-      res.setHeader('Retry-After', '30')
-      sendError(res, 'DEPENDENCY_DOWN', 'Service Pennylane indisponible', requestId)
-      return
-    }
-    // PENNYLANE_API_KEY manquant ou autre erreur de config.
     logger.error('invoice.lookup.failed', {
       requestId,
-      reason: 'config_error',
-      error: err instanceof Error ? err.message : String(err),
+      source,
+      reason,
       invoiceNumberHash,
-      ms,
+      ms: Date.now() - start,
+      ...(error instanceof PennylaneUpstreamError ? { upstreamStatus: error.status } : {}),
     })
-    sendError(res, 'SERVER_ERROR', 'Erreur interne', requestId)
+    if (reason === 'config_error') {
+      sendError(res, 'SERVER_ERROR', 'Erreur interne', requestId)
+      return
+    }
+    res.setHeader('Retry-After', '30')
+    sendError(res, 'DEPENDENCY_DOWN', 'Service de recherche indisponible', requestId)
     return
   }
 
-  if (!invoice) {
-    logger.info('invoice.lookup.failed', {
+  if (
+    !invoice ||
+    !Array.isArray(invoice.customer?.emails) ||
+    !invoice.customer.emails.some(
+      (address) => typeof address === 'string' && address.trim().toLowerCase() === email
+    )
+  ) {
+    logger.info('invoice.lookup.denied', {
       requestId,
-      reason: 'invoice_not_found',
+      source,
       invoiceNumberHash,
       ms: Date.now() - start,
     })
-    sendError(res, 'NOT_FOUND', 'Référence facture incorrecte', requestId)
-    return
-  }
-
-  // Vérifier email ∈ customer.emails (case-insensitive trim).
-  const customerEmails = Array.isArray(invoice.customer?.emails)
-    ? invoice.customer.emails.map((e) => (typeof e === 'string' ? e.toLowerCase().trim() : ''))
-    : []
-  if (!customerEmails.includes(email)) {
-    logger.info('invoice.lookup.failed', {
-      requestId,
-      reason: 'email_mismatch',
-      invoiceNumberHash,
-      ms: Date.now() - start,
-    })
-    sendError(res, 'VALIDATION_FAILED', 'Email incorrect', requestId)
+    sendError(res, 'NOT_FOUND', 'Facture ou adresse e-mail incorrecte', requestId)
     return
   }
 
@@ -223,7 +192,7 @@ const lookupCore: ApiHandler = async (req, res) => {
   })
 
   res.setHeader('X-Request-Id', requestId)
-  res.status(200).json({ invoice })
+  res.status(200).json({ invoice: { ...invoice, source } })
 }
 
 // Rate-limit : 5 req/min/IP (clé IP brute non hashée — la table buckets
@@ -378,7 +347,10 @@ const dispatch: ApiHandler = async (req, res) => {
     sendError(res, 'NOT_FOUND', 'Route non disponible', requestId)
     return
   }
-  if (op === 'lookup') return lookupGuarded(req, res)
+  if (op === 'lookup') {
+    res.setHeader('Cache-Control', 'no-store')
+    return lookupGuarded(req, res)
+  }
   if (op === 'upload-session') return uploadSessionGuarded(req, res)
   if (op === 'folder-share-link') return folderShareLinkGuarded(req, res)
   const requestId = ensureRequestId(req)

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { signJwt } from '../../../../api/_lib/middleware/with-auth'
 import type { SessionUser } from '../../../../api/_lib/types'
 import { mockReq, mockRes } from '../_lib/test-helpers'
@@ -11,12 +11,16 @@ const db = vi.hoisted(() => ({
   audit: [] as Array<Record<string, unknown>>,
   settings: [] as Array<Record<string, unknown>>,
   creditNote: null as Record<string, unknown> | null,
+  compensation: null as Record<string, unknown> | null,
+  compensationReadError: false,
   rateLimitAllowed: true,
   // Story 8.5 — supplier claims for supplierClaim badge (AC #3, DN-2=A)
   supplierClaims: [] as Array<{ id: number; generated_at: string; total_importe_cents: number }>,
 }))
 
 function resetDb(): void {
+  db.compensation = null
+  db.compensationReadError = false
   db.savRow = null
   db.comments = []
   db.audit = []
@@ -100,7 +104,14 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       }
       return {}
     },
-    rpc: (fn: string) => {
+    rpc: (fn: string, args: { p_sav_id?: number }) => {
+      if (fn === 'get_shop_compensation_detail' && args.p_sav_id === 1) {
+        if (db.compensationReadError) throw new Error('fixture: unavailable')
+        return Promise.resolve({
+          data: { operation: db.compensation, order_email_known: true },
+          error: null,
+        })
+      }
       if (fn === 'increment_rate_limit') {
         return Promise.resolve({
           data: [{ allowed: db.rateLimitAllowed, retry_after: 1 }],
@@ -155,6 +166,8 @@ beforeEach(() => {
   resetDb()
 })
 
+afterEach(() => { vi.unstubAllEnvs() })
+
 describe('GET /api/sav/:id (Story 3.4)', () => {
   it('TS-01: 401 sans cookie', async () => {
     const res = mockRes()
@@ -182,6 +195,7 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
   })
 
   it('TS-05: 200 avec sav + comments + auditTrail projetés', async () => {
+    db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'shop_code', status: 'confirmed', amount_cents: 1990, external_reference: 'TEST-A' }
     db.savRow = {
       id: 1,
       reference: 'SAV-2026-00001',
@@ -189,7 +203,8 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
       version: 2,
       member_id: 10,
       group_id: null,
-      invoice_ref: 'FAC-1',
+      invoice_ref: '#IN000735',
+      invoice_source: 'prestashop',
       invoice_fdp_cents: 0,
       total_amount_cents: 1500,
       tags: ['urgent'],
@@ -250,10 +265,47 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
         auditTrail: Array<{ action: string; actorSystem: string | null }>
       }
     }
+    expect(body.data.sav).toMatchObject({ invoiceSource: 'prestashop', invoiceRef: '#IN000735' })
+    expect(body.data.sav).toMatchObject({
+      compensation: { reservationId: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'shop_code', status: 'confirmed', amountCents: 1990, externalReference: 'TEST-A' },
+    })
     expect(body.data.sav.reference).toBe('SAV-2026-00001')
     expect(body.data.sav.member?.firstName).toBe('Jean')
     expect(body.data.comments).toHaveLength(1)
     expect(body.data.auditTrail[0]?.actorSystem).toBe('webhook-capture')
+    db.compensationReadError = true
+    const degraded = mockRes()
+    await handler(req(['1']), degraded)
+    expect(degraded.statusCode).toBe(200)
+    expect(degraded.jsonBody).toMatchObject({ data: { sav: {
+      reference: 'SAV-2026-00001', compensation: { status: 'unavailable' },
+    } } })
+  })
+
+  it('avec le seul relais Stripe, permet de suivre un remboursement déjà référencé', async () => {
+    vi.stubEnv('SHOP_PAYMENT_CONNECTOR_URL', '')
+    vi.stubEnv('STRIPE_TEST_CONNECTOR_URL', 'http://127.0.0.1:19000/stripe')
+    db.savRow = { id: 1, reference: 'SAV-1', invoice_source: 'prestashop', lines: [], files: [] }
+
+    const initial = mockRes()
+    await handler(req('1'), initial)
+    expect(initial.statusCode).toBe(200)
+    expect(initial.jsonBody).toMatchObject({ data: { sav: { stripeRefundAvailable: true } } })
+
+    db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'stripe_refund',
+      status: 'confirmed', amount_cents: 875, external_reference: 're_manual' }
+    const manual = mockRes()
+    await handler(req('1'), manual)
+    expect(manual.jsonBody).toMatchObject({ data: { sav: { compensation: { refundDocumentReady: false } } } })
+
+    db.compensation = { id: '7881ff35-87ed-4919-8c61-acba7380cb85', mode: 'stripe_refund',
+      status: 'confirmed', amount_cents: 875, external_reference: 're_fixture', stripe_attempted_at: '2026-12-03T08:30:00Z' }
+    const tracked = mockRes()
+    await handler(req('1'), tracked)
+    expect(tracked.statusCode).toBe(200)
+    expect(tracked.jsonBody).toMatchObject({ data: { sav: {
+      stripeRefundAvailable: true, compensation: { status: 'confirmed', externalReference: 're_fixture', refundDocumentReady: true },
+    } } })
   })
 
   it('retourne les montants enregistrés sur le bon, remise et TVA comprises', async () => {

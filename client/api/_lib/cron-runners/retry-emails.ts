@@ -1,3 +1,7 @@
+import { shopVoucherCodePattern } from '../shop-compensation/connector'
+import { z } from 'zod'
+import { renderShopVoucherPdf } from '../pdf/shop-voucher'
+import { renderShopRefundPdf } from '../pdf/shop-refund'
 import pLimit from 'p-limit'
 import { supabaseAdmin } from '../_typed-shim'
 import { sendMail, type SmtpAccount, type SmtpMailAttachment } from '../clients/smtp'
@@ -68,6 +72,32 @@ interface OutboxRow {
 // HARDENING I3 (CR Story 6.6) : MEMBER_KINDS est désormais centralisé dans
 // `emails/transactional/kinds.ts` pour éviter la dérive entre callsites.
 // Re-export local préservé pour __testables et anti-régression tests.
+
+const voucherSnapshot = z.object({
+  savId: z.number().int().positive(),
+  memberId: z.number().int().positive(),
+  code: z.string().regex(shopVoucherCodePattern),
+  beneficiaryEmail: z.string().email(),
+  totalAmountCents: z.number().int().positive().safe(),
+  savReference: z.string().min(1),
+})
+
+const cents = z.number().int().safe().nonnegative()
+const refundLine = z.object({
+  name: z.string().nullable(), code: z.string().nullable(), quantity: z.number().positive(),
+  unit: z.string().min(1), unitNetCents: cents, coefficient: z.number().min(0).max(1),
+  netCents: cents, rateBp: z.number().int().min(0).max(10000), taxCents: cents,
+})
+
+const refundSnapshot = voucherSnapshot.omit({ code: true }).extend({
+  invoiceReference: z.string().min(1),
+  lines: z.array(refundLine).nonempty(),
+  refundReference: z.string().regex(/^re_[A-Za-z0-9_]+$/),
+  confirmedAt: z.string().datetime({ offset: true }),
+  testMode: z.boolean(),
+  manual: z.literal(true).optional(),
+}).refine(data => data.testMode || data.manual === true)
+  .refine(data => data.lines.reduce((sum, line) => sum + line.netCents + line.taxCents, 0) === data.totalAmountCents)
 
 const BATCH_LIMIT = 100
 const CONCURRENCY = 5
@@ -302,12 +332,14 @@ export async function runRetryEmails({
         'id, kind, recipient_email, recipient_member_id, recipient_operator_id, subject, template_data, account, attempts, sav_id, status, next_attempt_at'
       )
       .or('status.eq.pending,status.eq.failed')
+      .neq('kind', 'sav_shop_voucher')
+      .neq('kind', 'sav_shop_refund')
       .lt('attempts', MAX_ATTEMPTS)
       .lte('scheduled_at', nowIso)
       .or(`next_attempt_at.is.null,next_attempt_at.lte.${nowIso}`)
       .order('scheduled_at', { ascending: true })
       .limit(BATCH_LIMIT)
-    rowsRaw = legacyRows as unknown[] | null
+    rowsRaw = legacyRows
     selectErr = legacyErr
   } else {
     rowsRaw = (claimRpc.data as unknown[] | null) ?? []
@@ -348,12 +380,14 @@ export async function runRetryEmails({
     )
   )
   const memberPrefs = new Map<number, { status_updates: boolean; weekly_recap: boolean }>()
+  let memberLookupFailed = false
   if (memberIds.length > 0) {
     const { data: membersData, error: membersErr } = await admin
       .from('members')
-      .select('id, notification_prefs')
+      .select('id, notification_prefs, anonymized_at')
       .in('id', memberIds)
     if (membersErr) {
+      memberLookupFailed = true
       logger.warn('cron.retry-emails.members_query_failed', {
         requestId,
         message: membersErr.message,
@@ -361,8 +395,10 @@ export async function runRetryEmails({
     } else {
       for (const m of (membersData ?? []) as Array<{
         id: number
+        anonymized_at: string | null
         notification_prefs: Record<string, unknown> | null
       }>) {
+        if (m.anonymized_at) continue
         const prefs = m.notification_prefs ?? {}
         const statusUpdates = prefs['status_updates']
         const weeklyRecap = prefs['weekly_recap']
@@ -395,16 +431,18 @@ export async function runRetryEmails({
           // retrouvé (anonymized RGPD ou supprimé), on traite comme opt-out
           // implicite (`member_not_found`) — pas d'envoi d'email à un
           // recipient qui n'existe plus côté DB.
+          const isShopDocument = row.kind === 'sav_shop_voucher' || row.kind === 'sav_shop_refund'
           const isMemberKind = MEMBER_KINDS.has(row.kind)
           if (isMemberKind && row.recipient_member_id !== null) {
+            if (isShopDocument && memberLookupFailed) throw new Error('SHOP_VOUCHER_MEMBER_LOOKUP_FAILED')
             const pref = memberPrefs.get(row.recipient_member_id)
             const memberMissing = pref === undefined
             // Story 6.7 — `weekly_recap` utilise sa propre pref (opt-in explicite).
-            // Tous les autres MEMBER_KINDS utilisent `status_updates` (opt-out).
+            // La remise d’un bon nominatif reste distincte des alertes de statut.
             const optedOut =
               row.kind === 'weekly_recap'
                 ? pref?.weekly_recap === false
-                : pref?.status_updates === false
+                : !isShopDocument && pref?.status_updates === false
             if (memberMissing || optedOut) {
               const lastError = memberMissing ? 'member_not_found' : 'member_opt_out'
               const { error: cancelErr } = await admin
@@ -451,13 +489,38 @@ export async function runRetryEmails({
           // Note V1.13 AC#6 : `kind='sav_closed'` n'enclenche PLUS la branche
           // PJ. La case render `sav_closed` est conservée pour les rows
           // legacy mid-flight (déploiement) — pas de PJ, comportement 6.6.
-          let creditNoteAttachment: SmtpMailAttachment | null = null
+          let pdfAttachment: SmtpMailAttachment | null = null
           let creditNoteHasNote = false // true si avoir existe (PJ OU lien)
           // Story V1.13 (fix UAT) — montant TTC de l'avoir pour harmoniser le
           // « Montant validé » de l'email avec le bon SAV PDF (qui affiche le
           // TTC). null si pas d'avoir → on conserve le montant template_data.
           let creditNoteTtcCents: number | null = null
-          if (row.kind === 'sav_validated') {
+          if (row.kind === 'sav_shop_voucher') {
+            const snapshot = voucherSnapshot.safeParse(row.template_data)
+            if (!snapshot.success || row.recipient_operator_id !== null ||
+                snapshot.data.memberId !== row.recipient_member_id || snapshot.data.savId !== row.sav_id ||
+                snapshot.data.beneficiaryEmail !== row.recipient_email) {
+              throw new Error('SHOP_VOUCHER_RECIPIENT_OR_DATA_INVALID')
+            }
+            const content = await withTimeout(renderShopVoucherPdf(snapshot.data).catch(() => {
+              // Le moteur PDF peut inclure le texte fautif dans son diagnostic.
+              throw new Error('SHOP_VOUCHER_PDF_GENERATION_FAILED')
+            }), ATTACHMENT_RESOLVE_TIMEOUT_MS, 'shop_voucher_pdf')
+            if (!content.length) throw new Error('SHOP_VOUCHER_PDF_EMPTY')
+            pdfAttachment = { filename: `Bon-boutique-SAV-${row.sav_id}.pdf`, content }
+          } else if (row.kind === 'sav_shop_refund') {
+            const snapshot = refundSnapshot.safeParse(row.template_data)
+            if (!snapshot.success || row.recipient_operator_id !== null ||
+                snapshot.data.memberId !== row.recipient_member_id || snapshot.data.savId !== row.sav_id ||
+                snapshot.data.beneficiaryEmail !== row.recipient_email) {
+              throw new Error('SHOP_REFUND_RECIPIENT_OR_DATA_INVALID')
+            }
+            const content = await withTimeout(renderShopRefundPdf(snapshot.data).catch(() => {
+              throw new Error('SHOP_REFUND_PDF_GENERATION_FAILED')
+            }), ATTACHMENT_RESOLVE_TIMEOUT_MS, 'shop_refund_pdf')
+            if (!content.length) throw new Error('SHOP_REFUND_PDF_EMPTY')
+            pdfAttachment = { filename: `Justificatif-remboursement-SAV-${row.sav_id}.pdf`, content }
+          } else if (row.kind === 'sav_validated') {
             if (row.sav_id !== null && row.sav_id !== undefined) {
               creditNoteTtcCents = await resolveCreditNoteTtcCents(row.sav_id, { requestId })
               try {
@@ -468,7 +531,7 @@ export async function runRetryEmails({
                   'credit_note_attachment_resolve'
                 )
                 if (resolved.kind === 'attachment') {
-                  creditNoteAttachment = { filename: resolved.filename, content: resolved.content }
+                  pdfAttachment = { filename: resolved.filename, content: resolved.content }
                   creditNoteHasNote = true
                 } else if (resolved.kind === 'unavailable') {
                   creditNoteHasNote = true
@@ -502,7 +565,7 @@ export async function runRetryEmails({
             baseData['recipientKind'] = row.recipient_operator_id !== null ? 'operator' : 'member'
           }
           // Story V1.13 AC#5 — pour `sav_validated` (rebranchement V1.10) :
-          //   - PJ résolue (creditNoteAttachment !== null) → template nominal
+          //   - PJ résolue (pdfAttachment !== null) → template nominal
           //     mention « pièce jointe ». Pas de flag à poser.
           //   - Avoir existe MAIS PJ non résolue (`creditNoteHasNote=true`
           //     + attachment null) → `pdfFallback=true` → mention « disponible
@@ -511,7 +574,7 @@ export async function runRetryEmails({
           //     =true → template SANS mention bon SAV (défensif — impossible
           //     par construction du gate AC#4, mais legacy rows / races).
           if (row.kind === 'sav_validated') {
-            if (creditNoteAttachment === null && creditNoteHasNote) {
+            if (pdfAttachment === null && creditNoteHasNote) {
               baseData['pdfFallback'] = true
             } else if (!creditNoteHasNote) {
               baseData['noCreditNote'] = true
@@ -552,15 +615,37 @@ export async function runRetryEmails({
           // Story V1.13 AC#5 — propage la PJ au sendMail (passthrough nodemailer
           // via smtp.ts AC#3). Hors `sav_validated` ou sans PJ résolue : ne
           // pose pas le champ (rétrocompat stricte SM-01..SM-07).
+          if (row.kind === 'sav_shop_voucher') {
+            // Le rendu et les autres lignes du lot peuvent avoir pris du temps.
+            const member = await admin.from('members').select('id, anonymized_at')
+              .in('id', [row.recipient_member_id])
+            if (member.error) throw new Error('SHOP_VOUCHER_MEMBER_LOOKUP_FAILED')
+            const recipient = member.data?.[0]
+            if (!recipient || recipient.anonymized_at) {
+              // L’anonymisation a déjà effacé le destinataire et le code en base.
+              skippedOptout += 1
+              return
+            }
+          }
+          if (row.kind === 'sav_shop_refund') {
+            const ready = await admin.rpc('shop_refund_notification_ready', { p_id: row.id, p_snapshot: row.template_data })
+            if (ready.error) throw new Error('SHOP_REFUND_CHECK_FAILED')
+            if (ready.data !== true) return
+          }
           const sendPromise = sendMail({
             to: row.recipient_email,
+            ...(isShopDocument && { requireOriginalRecipient: true }),
             subject: rendered.subject,
             html: rendered.html,
             text: rendered.text,
             account,
-            ...(creditNoteAttachment !== null ? { attachments: [creditNoteAttachment] } : {}),
+            ...(pdfAttachment !== null ? { attachments: [pdfAttachment] } : {}),
           })
-          const info = await withTimeout(sendPromise, SEND_TIMEOUT_MS, 'smtp_send')
+          // Pour le bon nominatif, attendre que le transport se termine avec ses
+          // timeouts natifs. Un ACK perdu après acceptation SMTP reste ambigu.
+          const info = isShopDocument
+            ? await sendPromise
+            : await withTimeout(sendPromise, SEND_TIMEOUT_MS, 'smtp_send')
 
           // ── 3d. UPDATE atomique succès via RPC mark_outbox_sent.
           const { data: markData, error: markErr } = await admin

@@ -34,7 +34,7 @@ INSERT INTO members (email, first_name, last_name, is_group_manager, notificatio
 VALUES
   ('s67-mgr-a@example.com', 'Alice', 'Manager', true, '{"status_updates":true,"weekly_recap":true}'::jsonb),
   ('s67-mgr-b@example.com', 'Bob',   'Manager', true, '{"status_updates":true,"weekly_recap":true}'::jsonb)
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

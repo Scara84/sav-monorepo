@@ -47,7 +47,7 @@
       <li v-for="(item, index) in items" :key="keyAt(index)" class="line-card">
         <!-- Nom du produit sur toute la largeur -->
         <h3 class="text-xl mb-4 text-slate-900">
-          {{ item.label || item.product_name }}
+          {{ productDesignation(item) }}
         </h3>
 
         <!-- Autres propriétés alignées sur une ligne -->
@@ -58,15 +58,15 @@
           </div>
           <div>
             <dt>Unité</dt>
-            <dd>{{ formatValue('unit', item.unit) }}</dd>
+            <dd>{{ facture?.source === 'prestashop' ? 'pièce' : formatValue('unit', item.unit) }}</dd>
           </div>
           <div>
-            <dt>Prix unitaire</dt>
+            <dt>Prix unitaire TTC</dt>
             <dd>{{ unitPrice(item) }}</dd>
           </div>
           <div>
-            <dt>Prix total</dt>
-            <dd>{{ formatValue('amount', item.amount) }}</dd>
+            <dt>Prix total TTC</dt>
+            <dd>{{ formatValue('amount', lineTotalTtc(item)) }}</dd>
           </div>
         </dl>
 
@@ -350,7 +350,7 @@
       <h2 id="summary-title" class="section-title">Relire ma demande</h2>
       <ul v-if="hasFilledForms" class="space-y-3" :inert="globalLoading">
         <li v-for="{ item, form, index } in getFilledForms()" :key="keyAt(index)" class="line-card">
-          <h3 class="text-lg text-gray-900">{{ item.label || item.product_name }}</h3>
+          <h3 class="text-lg text-gray-900">{{ productDesignation(item) }}</h3>
           <p>
             {{ reasons[form.reason] }} · {{ form.quantity }}
             {{ form.unit === 'piece' ? (form.quantity > 1 ? 'pièces' : 'pièce') : form.unit }}
@@ -447,8 +447,16 @@ import { claimUnits, useSavForms } from '../composables/useSavForms.js'
 import { useImageUpload } from '../composables/useImageUpload.js'
 import { useApiClient } from '../composables/useApiClient.js'
 import { buildSavHtmlTable } from '../lib/buildSavHtmlTable.js'
+import { lineUnitTtcCents, lineTotalTtc } from '../../../../shared/invoice-line-prices'
 import { buildCaptureItemPrices } from '../lib/buildCaptureItemPrices.js'
 import { extractProductCode } from '../lib/extractProductCode.js'
+
+function productDesignation(item) {
+  const name = (item.label || item.product_name || '').trim()
+  const code = String(item.code ?? '').trim()
+  if (!code || name.split(/\s+/).includes(code)) return name
+  return name ? `${code} · ${name}` : code
+}
 
 export default {
   name: 'WebhookItemsList',
@@ -560,8 +568,7 @@ export default {
       return focusField('signal', index)
     }
     const unitPrice = (item) => {
-      if (String(item.unit_amount ?? item.amount ?? '').trim() === '') return '—'
-      const cents = buildCaptureItemPrices(item).unitPriceTtcCents
+      const cents = lineUnitTtcCents(item, props.facture?.source)
       return cents == null ? '—' : formatValue('amount', cents / 100)
     }
     const getSpecialMention = () =>
@@ -765,17 +772,17 @@ export default {
           ...(props.facture?.customer?.phone ? { phone: props.facture.customer.phone } : {}),
           ...(props.facture?.customer?.name ? { fullName: props.facture.customer.name } : {}),
           // Pennylane v2 : `customer.id` est le numeric internal ID.
-          ...(props.facture?.customer?.id !== undefined && props.facture?.customer?.id !== null
+          ...(props.facture?.source !== 'prestashop' && props.facture?.customer?.id != null
             ? { pennylaneCustomerId: String(props.facture.customer.id) }
             : {}),
-          ...(props.facture?.customer?.external_reference !== undefined &&
-          props.facture?.customer?.external_reference !== null
+          ...(props.facture?.source !== 'prestashop' && props.facture?.customer?.external_reference != null
             ? { externalCustomerId: String(props.facture.customer.external_reference) }
             : {}),
         }
         const captureInvoice = props.facture?.invoice_number
           ? {
               ref: String(props.facture.invoice_number),
+              ...(props.facture.source ? { source: props.facture.source } : {}),
               ...(props.facture.special_mention
                 ? { specialMention: String(props.facture.special_mention) }
                 : {}),
@@ -806,7 +813,7 @@ export default {
           // buildCaptureItemPrices extracts the 5 price fields from the Pennylane line
           // already in component state. See lib/buildCaptureItemPrices.js for the full
           // mapping rationale (unit_amount → unitPriceTtcCents, vat_rate → vatRateBp, etc.)
-          Object.assign(item, buildCaptureItemPrices(factureItem))
+          Object.assign(item, buildCaptureItemPrices(factureItem, props.facture?.source))
 
           return item
         })
@@ -859,6 +866,7 @@ export default {
     }
 
     return {
+      productDesignation,
       claimUnits,
       hasFilledForms,
       filledFormsCount,
@@ -868,6 +876,7 @@ export default {
       getSavForm,
       formatValue,
       unitPrice,
+      lineTotalTtc,
       getFilledForms,
       removeLine,
       reasons: { abime: 'Abîmé', manquant: 'Manquant', autre: 'Autre' },

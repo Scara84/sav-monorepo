@@ -20,7 +20,7 @@ VALUES (90008, 'w8-op@example.com', 'W8 Operator', 'sav-operator', true)
   ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO members (email, last_name) VALUES ('w8@example.com', 'W8')
-  ON CONFLICT (email) DO NOTHING;
+  ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

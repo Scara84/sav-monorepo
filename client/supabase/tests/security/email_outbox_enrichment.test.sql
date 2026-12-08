@@ -35,11 +35,11 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('s61-member@example.com', 'S61Member')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('s61-member-2@example.com', 'S61Member2')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

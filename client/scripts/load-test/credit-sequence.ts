@@ -334,6 +334,7 @@ async function resolveLoadTestIdentities(
     .from('members')
     .select('id')
     .eq('email', LOADTEST_MEMBER_EMAIL)
+    .eq('identity_source', 'pennylane')
     .maybeSingle()
   if (mExisting.error) throw new Error(`members select: ${mExisting.error.message}`)
   if (mExisting.data) {
@@ -547,6 +548,7 @@ async function main(): Promise<number> {
         .from('members')
         .select('id')
         .eq('email', LOADTEST_MEMBER_EMAIL)
+        .eq('identity_source', 'pennylane')
         .maybeSingle()
       const memberId = (memberRow.data?.['id'] as number | undefined) ?? null
       const res = await cleanupLoadTestData(supabase, memberId, null)

@@ -122,7 +122,7 @@ function statusCore(savId: number): ApiHandler {
             {
               code: 'WALLET_TRIGGER_FAILED',
               message:
-                "SAV validé, mais le post-traitement email/wallet a échoué. Vérifiez les logs ou relancez le cron.",
+                "SAV validé. Le traitement immédiat de la notification a échoué. Vérifiez la file des e-mails.",
               outboxId: row.email_outbox_id,
               savId,
             },
@@ -203,6 +203,22 @@ function mapRpcError(
       to,
       allowed: getAllowedTransitions(from),
     })
+    return
+  }
+  if (code === 'SHOP_REFUND_DELIVERY_PENDING') {
+    sendError(res, 'BUSINESS_RULE', 'La clôture sera disponible après l’envoi du justificatif de remboursement.', requestId, { code })
+    return
+  }
+  if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
+    sendError(res, 'BUSINESS_RULE', 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.', requestId, { code })
+    return
+  }
+  if (code === 'SHOP_REFUND_REQUIRED') {
+    sendError(res, 'BUSINESS_RULE', 'Le remboursement Stripe doit être confirmé avant la validation.', requestId, { code })
+    return
+  }
+  if (code === 'SHOP_CODE_REQUIRED') {
+    sendError(res, 'BUSINESS_RULE', 'Le code boutique doit être confirmé avant la validation.', requestId, { code })
     return
   }
   if (code === 'CREDIT_NOTE_PDF_REQUIRED') {

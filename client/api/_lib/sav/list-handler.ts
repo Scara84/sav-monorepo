@@ -29,6 +29,7 @@ interface RawSavRow {
   status: string
   member_id: number
   group_id: number | null
+  invoice_source: string | null
   invoice_ref: string
   total_amount_cents: number
   tags: string[]
@@ -74,6 +75,7 @@ export interface SavListItem {
   closedAt: string | null
   cancelledAt: string | null
   version: number
+  invoiceSource: string | null
   invoiceRef: string
   invoiceSpecialMention: string | null
   totalAmountCents: number
@@ -140,6 +142,7 @@ function projectSavRow(row: RawSavRow): SavListItem {
     cancelledAt: row.cancelled_at,
     version: row.version,
     invoiceRef: row.invoice_ref,
+    invoiceSource: row.invoice_source ?? null,
     invoiceSpecialMention: row.invoice_special_mention,
     totalAmountCents: row.total_amount_cents,
     tags: row.tags ?? [],

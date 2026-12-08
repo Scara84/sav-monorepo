@@ -70,11 +70,27 @@ export interface SavDetailFile {
 }
 
 export interface SavDetailSav {
+  refundOrderEmailKnown?: boolean
+  manualRefundTestMode?: boolean
+  stripeRefundAvailable?: boolean
+  shopCodeAvailable?: boolean
+  compensation?: {
+    reservationId: string
+    mode: 'shop_code' | 'stripe_refund'
+    amountCents: number
+    status: 'reserved' | 'pending' | 'needs_action' | 'confirmed' | 'refused' | 'failed'
+    refundBlocksClosure?: boolean
+    manualRefund?: boolean
+    deliveryStatus?: string
+    refundDocumentReady?: boolean
+    externalReference: string | null
+  } | { status: 'unavailable' } | null
   id: number
   reference: string
   status: string
   version: number
   groupId: number | null
+  invoiceSource?: 'pennylane' | 'prestashop' | null
   invoiceRef: string
   invoiceSpecialMention: string | null
   invoiceFdpCents: number | null

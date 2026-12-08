@@ -70,6 +70,7 @@ server/uploads/*
 _bmad
 _bmad-output/*
 !_bmad-output/initiative-import-kdrive/
+!_bmad-output/initiative-sav-factures-boutique/
 !_bmad-output/planning-artifacts/
 _bmad-output/planning-artifacts/*
 !_bmad-output/planning-artifacts/*.md

@@ -53,6 +53,18 @@ function makeSavPayload(
     version: number
     lines: unknown[]
     creditNote: unknown
+    stripeRefundAvailable: boolean
+    shopCodeAvailable: boolean
+    compensation: {
+      reservationId?: string
+      mode: string
+      status: string
+      amountCents: number
+      externalReference: string | null
+      refundDocumentReady?: boolean
+      refundBlocksClosure?: boolean
+    }
+    invoiceSource: string
     creditNoteDegraded: boolean
   }> = {}
 ): unknown {
@@ -65,6 +77,10 @@ function makeSavPayload(
         version: overrides.version ?? 2,
         groupId: null,
         invoiceRef: 'FAC-1',
+        stripeRefundAvailable: overrides.stripeRefundAvailable,
+        shopCodeAvailable: overrides.shopCodeAvailable,
+        compensation: overrides.compensation,
+        invoiceSource: overrides.invoiceSource ?? null,
         invoiceFdpCents: 0,
         totalAmountCents: 1500,
         tags: [],
@@ -179,6 +195,233 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     expect(patchBodies[0]?.['status']).toBe('in_progress')
   })
 
+  it('présente les deux compensations boutique indisponibles sans commande comptable', async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(200, String(input).includes('/api/auth/me')
+        ? ME_RESPONSE
+        : makeSavPayload({ status: 'in_progress', invoiceSource: 'prestashop' })))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    await router.isReady()
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Code de réduction indisponible')
+    expect(wrapper.text()).toContain('Remboursement indisponible')
+    expect(wrapper.find('[data-testid="sav-emit-credit-btn"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sav-validate-btn"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Aperçu de la compensation')
+    expect(wrapper.find('[data-testid="sav-emit-dialog"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['avoir historique', 'code confirmé', 'remboursement confirmé'])('permet la validation boutique avec %s et lignes arbitrées', async kind => {
+    const payload = makeSavPayload({
+      status: 'in_progress',
+      invoiceSource: 'prestashop',
+      lines: [{ id: 1, position: 1, validationStatus: 'ok', creditAmountCents: 200,
+        qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+        unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }],
+      compensation: { refundDocumentReady: kind === 'remboursement confirmé', mode: kind === 'remboursement confirmé' ? 'stripe_refund' : 'shop_code', status: kind === 'avoir historique' ? 'refused' : 'confirmed',
+        amountCents: 200, externalReference: kind === 'code confirmé' ? 'SAV-1234567890ABCDEF12345678' : kind === 'remboursement confirmé' ? 're_fixture' : null },
+      creditNote: kind !== 'avoir historique' ? null : { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
+        issuedAt: '2026-04-01T10:00:00.000Z', totalTtcCents: 200, pdfWebUrl: '/test/avoir.pdf' },
+    })
+    const patchBodies: unknown[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/status') && init?.method === 'PATCH') {
+        patchBodies.push(JSON.parse(String(init.body)))
+        return jsonResponse(200, { data: { savId: 1, status: 'validated', version: 3 } })
+      }
+      return jsonResponse(200, String(input).includes('/api/auth/me') ? ME_RESPONSE : payload)
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    await router.isReady()
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    const validate = wrapper.get('[data-testid="sav-validate-btn"]')
+    expect(validate.attributes('disabled')).toBeUndefined()
+    if (kind === 'remboursement confirmé') expect(wrapper.text()).toContain('justificatif du remboursement simulé')
+    await validate.trigger('click')
+    await flushPromises()
+    expect(patchBodies).toEqual([expect.objectContaining({ status: 'validated' })])
+    wrapper.unmount()
+  })
+
+  it('masque la clôture après le retour bancaire sur une remise déjà validée', async () => {
+    const payload = makeSavPayload({ status: 'validated', invoiceSource: 'prestashop',
+      compensation: { mode: 'stripe_refund', status: 'failed', amountCents: 200, externalReference: 're_fixture', refundBlocksClosure: true } })
+    globalThis.fetch = vi.fn(async input => jsonResponse(200, String(input).includes('/api/auth/me') ? ME_RESPONSE : payload))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sav-close-btn"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Confirmez une compensation avant de clôturer')
+    wrapper.unmount()
+  })
+
+  it('reprend le montant réservé et retrouve le code confirmé après rechargement', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const calls: unknown[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
+      if (String(input).endsWith('/shop-code') && init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)))
+        return jsonResponse(200, { code: 'SAV-TEST' })
+      }
+      return jsonResponse(200, makeSavPayload({
+        status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true,
+        compensation: { mode: 'shop_code', status: calls.length ? 'confirmed' : 'reserved',
+          amountCents: 750, externalReference: calls.length ? 'SAV-TEST' : null },
+      }))
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Montant réservé')
+    expect(wrapper.find('[data-testid="sav-validate-btn"]').exists()).toBe(false)
+    await wrapper.findAll('button').find(btn => btn.text().includes('Reprendre l’émission du code'))!.trigger('click')
+    await flushPromises()
+    expect(calls).toEqual([{ amountCents: 750 }])
+    expect(wrapper.text()).toContain('Compensation confirmée')
+    expect(wrapper.text()).toContain('Référence SAV-TEST')
+    wrapper.unmount()
+  })
+
+  it.each(['in_progress', 'validated'])('verrouille les lignes et les transitions du dossier %s si Stripe exige une intervention', async status => {
+    globalThis.fetch = vi.fn(async input => jsonResponse(200, String(input).includes('/api/auth/me')
+      ? ME_RESPONSE
+      : makeSavPayload({
+        status, invoiceSource: 'prestashop', stripeRefundAvailable: true,
+        compensation: { mode: 'stripe_refund', status: 'needs_action', amountCents: 500,
+          reservationId: '7881ff35-87ed-4919-8c61-acba7380cb85', externalReference: 're_test' },
+        lines: [{ id: 1, position: 1, qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+          qtyArbitrated: 1, unitArbitrated: 'kg', unitPriceTtcCents: 500, vatRateBpSnapshot: 0, pieceToKgWeightG: null,
+          creditCoefficient: 1, creditAmountCents: 500, validationStatus: 'ok' }],
+      })))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-line-1"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="delete-line-1"]').attributes('disabled')).toBeDefined()
+    for (const action of ['sav-add-line-btn', 'sav-close-btn', 'sav-cancel-btn']) {
+      expect(wrapper.find(`[data-testid="${action}"]`).exists()).toBe(false)
+    }
+    expect(wrapper.text()).toContain('Actualiser le remboursement')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['pending', 'Remboursement en attente chez Stripe', 'confirmed', 'Compensation confirmée'],
+    ['confirmed', 'Compensation confirmée', 'needs_action', 'Intervention requise'],
+    ['confirmed', 'Compensation confirmée', 'failed', 'Échec du remboursement Stripe'],
+    ['needs_action', 'Intervention requise. Consultez le remboursement dans Stripe en mode test avec sa référence.', 'confirmed', 'Compensation confirmée'],
+  ])('actualise un remboursement %s sans proposer de code concurrent', async (status, label, nextStatus, nextLabel) => {
+    const calls: unknown[] = []
+    const confirmDialog = vi.spyOn(window, 'confirm')
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
+      if (String(input).endsWith('/stripe-refund') && init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)))
+        return jsonResponse(200, { status: nextStatus, reference: 're_test' })
+      }
+      return jsonResponse(200, makeSavPayload({
+        status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true, stripeRefundAvailable: true,
+        compensation: { mode: 'stripe_refund', reservationId: '7881ff35-87ed-4919-8c61-acba7380cb85', status: calls.length ? nextStatus : status,
+          amountCents: 875, externalReference: 're_test' },
+      }))
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.text()).not.toContain('Émettre un code boutique')
+    await wrapper.findAll('button').find(btn => btn.text().includes('Actualiser le remboursement'))!.trigger('click')
+    await flushPromises()
+    expect(confirmDialog).not.toHaveBeenCalled()
+    expect(calls).toEqual([{ refreshReservationId: '7881ff35-87ed-4919-8c61-acba7380cb85' }])
+    expect(wrapper.text()).toContain(nextLabel)
+    expect(wrapper.text()).toContain('Référence re_test')
+    wrapper.unmount()
+  })
+
+  it('bloque le formulaire quand l’arbitrage dépasse les lignes facturées', async () => {
+    globalThis.fetch = vi.fn(async input => String(input).includes('/api/auth/me')
+      ? jsonResponse(200, ME_RESPONSE) : jsonResponse(200, makeSavPayload({
+        status: 'in_progress', invoiceSource: 'prestashop', stripeRefundAvailable: true,
+        lines: [{ id: 1, position: 1, qtyRequested: 2, unitRequested: 'piece', qtyInvoiced: 1,
+          unitInvoiced: 'piece', qtyArbitrated: 2, unitArbitrated: 'piece', unitPriceTtcCents: 500,
+          vatRateBpSnapshot: 0, creditCoefficient: 1, creditAmountCents: 1000, validationStatus: 'ok' }],
+      })))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Revoyez l’arbitrage')
+    expect(wrapper.find('input[placeholder="re_…"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['shop-code', 'Émettre un code boutique'],
+    ['stripe-refund', 'Confirmer le remboursement'],
+  ])('demande confirmation avant le premier envoi et avant un nouvel essai %s', async (endpoint, label) => {
+    const previous = '7881ff35-87ed-4919-8c61-acba7380cb85'
+    const confirmDialog = vi.spyOn(window, 'confirm').mockReturnValueOnce(false)
+      .mockReturnValueOnce(true).mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const calls: unknown[] = []
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
+      if (String(input).endsWith('/' + endpoint) && init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)))
+        return calls.length === 1 ? jsonResponse(422, { error: { message: 'Tentative refusée' } }) : jsonResponse(200, {})
+      }
+      return jsonResponse(200, makeSavPayload({
+        status: 'in_progress', invoiceSource: 'prestashop', shopCodeAvailable: true, stripeRefundAvailable: true,
+        lines: [{ id: 1, position: 1, qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+          qtyArbitrated: 1, unitArbitrated: 'kg', unitPriceTtcCents: 500, vatRateBpSnapshot: 0, pieceToKgWeightG: null,
+          creditCoefficient: 1, creditAmountCents: 500, validationStatus: 'ok' }],
+        ...(calls.length && { compensation: { mode: endpoint === 'shop-code' ? 'shop_code' : 'stripe_refund',
+          reservationId: previous, status: 'refused', amountCents: 500, externalReference: null } }),
+      }))
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    async function click() {
+      await wrapper.findAll('button').find(btn => btn.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    const manual = endpoint === 'stripe-refund'
+    if (manual) {
+      expect(wrapper.findAll('button').find(btn => btn.text() === label)?.attributes('disabled')).toBeDefined()
+      await wrapper.get('input[placeholder="re_…"]').setValue('re_test')
+      await wrapper.get('[data-testid="refund-attested"]').setValue(true)
+      await flushPromises()
+    }
+    const meta = manual ? { refundReference: 're_test', attested: true } : {}
+    await click()
+    expect(calls).toEqual([])
+    await click()
+    expect(calls).toEqual([{ amountCents: 500, ...meta }])
+    expect(wrapper.get('[data-testid="sav-toast"]').classes()).toContain('toast-error')
+    await click()
+    expect(confirmDialog).toHaveBeenLastCalledWith(expect.stringContaining('nouvelle tentative'))
+    expect(calls).toHaveLength(1)
+    await click()
+    expect(calls[1]).toEqual({ amountCents: 500, expectedPreviousReservationId: previous, ...meta })
+    const toast = wrapper.get('[data-testid="sav-toast"]')
+    expect(toast.classes()).toContain('toast-success')
+    expect(toast.attributes('role')).toBe('status')
+    if (manual) expect(toast.text()).toContain('Remboursement confirmé et dossier validé.')
+    wrapper.unmount()
+  })
+
   it('W-03 validated + sans creditNote → boutons "Émettre l\'avoir" + "Clôturer" visibles', async () => {
     const lines = [
       {
@@ -205,7 +448,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
-      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines }))
+      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines, invoiceSource: 'pennylane' }))
     })
     ;(globalThis as unknown as { fetch: unknown }).fetch = fetchMock
 
@@ -340,7 +583,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
           },
         })
       }
-      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines }))
+      return jsonResponse(200, makeSavPayload({ status: 'validated', version: 5, lines, invoiceSource: 'pennylane' }))
     })
     ;(globalThis as unknown as { fetch: unknown }).fetch = fetchMock
 
@@ -371,6 +614,42 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
 
     expect(postBodies).toHaveLength(1)
     expect(postBodies[0]?.['bon_type']).toBe('VIREMENT BANCAIRE')
+  })
+
+  it('ferme la confirmation et actualise la fiche après un refus de numérotation boutique', async () => {
+    let attempts = 0
+    const lines = [{ id: 1, position: 1, validationStatus: 'ok', creditAmountCents: 200,
+      qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
+      unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }]
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/auth/me')) return jsonResponse(200, ME_RESPONSE)
+      if (String(input).endsWith('/credit-notes') && init?.method === 'POST') {
+        attempts++
+        return jsonResponse(422, { error: { details: { code: 'SHOP_CREDIT_NOTE_UNAVAILABLE' } } })
+      }
+      return jsonResponse(200, makeSavPayload({
+        status: 'in_progress', lines, invoiceSource: attempts ? 'prestashop' : 'pennylane',
+      }))
+    })
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    await router.isReady()
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    const open = wrapper.get('[data-testid="sav-emit-credit-btn"]')
+    await open.trigger('click')
+    const confirm = wrapper.get('[data-testid="sav-emit-confirm"]')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Code de réduction indisponible')
+    expect(wrapper.find('[data-testid="sav-emit-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sav-emit-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sav-emit-credit-btn"]').exists()).toBe(false)
+    await open.trigger('click')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(attempts).toBe(1)
+    wrapper.unmount()
   })
 
   it('W-07 émission 409 ALREADY_ISSUED → modale fermée + refresh + toast', async () => {

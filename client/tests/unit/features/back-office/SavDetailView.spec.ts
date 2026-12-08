@@ -108,6 +108,20 @@ describe('SavDetailView (Story 3.4)', () => {
     expect(w.text()).toContain('Historique')
   })
 
+  it('affiche la référence imprimée et son origine boutique', async () => {
+    mockFetch({ data: { ...SAV_PAYLOAD.data, sav: {
+      ...SAV_PAYLOAD.data.sav, invoiceSource: 'prestashop', invoiceRef: '#FA000735',
+      lines: [{ id: 1, position: 1, productCodeSnapshot: '3001-2K', productNameSnapshot: 'Avocat',
+        unitPriceTtcCents: 1990, qtyRequested: 1, unitRequested: 'piece', qtyInvoiced: 2,
+        unitInvoiced: 'piece', validationStatus: 'to_calculate', validationMessages: [] }],
+    } } })
+    const w = await mountDetail()
+    await flushPromises()
+    expect(w.text()).toContain('#FA000735')
+    expect(w.text()).toContain('Boutique')
+    expect(w.get('[data-label="PU TTC facturé"]').text()).toMatch(/19,90\s*€/)
+  })
+
   it('TV-06: commentaire internal → badge visible', async () => {
     mockFetch({
       data: {

@@ -17,7 +17,7 @@ BEGIN;
 -- Setup : 2 SAVs minimaux + 1 ligne sur le premier
 -- ------------------------------------------------------------
 INSERT INTO members (email, last_name) VALUES ('w26@example.com', 'W26')
-  ON CONFLICT (email) DO NOTHING;
+  ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

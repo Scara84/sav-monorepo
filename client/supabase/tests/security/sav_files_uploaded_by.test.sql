@@ -78,7 +78,7 @@ SET LOCAL ROLE service_role;
 -- Setup minimal : un member, un operator, un sav.
 INSERT INTO members (email, last_name)
 VALUES ('s63-uploader@example.com', 'S63Uploader')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 INSERT INTO operators (email, display_name, role)
 VALUES ('s63-operator@example.com', 'S63 Operator', 'sav-operator')

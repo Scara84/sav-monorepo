@@ -33,7 +33,7 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, first_name, last_name)
 VALUES ('s66-member@example.com', 'Marie', 'S66Member')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

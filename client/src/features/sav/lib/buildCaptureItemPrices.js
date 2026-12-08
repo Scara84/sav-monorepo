@@ -1,3 +1,5 @@
+import { lineUnitTtcCents } from '../../../../shared/invoice-line-prices'
+
 /**
  * Story 4.7 — Pennylane invoice line price enrichment for the SAV capture payload.
  *
@@ -14,8 +16,8 @@
  *
  * Field mapping (source: docs/integrations/make-capture-flow.archived-2026-04-28.md — flow Make retiré cutover 5.7, doc conservée pour le field-mapping):
  *   Pennylane line field     Webhook field        Conversion
- *   unit_amount (€ decimal)  unitPriceTtcCents     × 100 + Math.round
- *   amount + quantity        unitPriceTtcCents      fallback: (amount / qty) × 100 + round
+ *   currency_amount / amount   unitPriceTtcCents  total TTC ÷ quantité, arrondi au centime
+ *   unit_amount                unitPriceTtcCents  ancien contrat TTC uniquement
  *   vat_rate (% like 5.5)   vatRateBp            × 100 + Math.round → basis points
  *   quantity                 qtyInvoiced          pass-through numeric
  *   id                       invoiceLineId        string, truncated to 255 chars (defensive)
@@ -121,6 +123,7 @@ export function parseVatRateToBp(vatRate) {
  * preserved, rétrocompat Story 2.2/5.7).
  *
  * @param {Record<string, unknown>} factureItem  — Pennylane invoice line_item object
+ * @param {string} [source] Source de facturation du formulaire.
  * @returns {Partial<{
  *   unitPriceTtcCents: number,
  *   vatRateBp: number,
@@ -129,24 +132,13 @@ export function parseVatRateToBp(vatRate) {
  *   unitInvoiced: 'kg'|'piece'|'liter'|'g',
  * }>}
  */
-export function buildCaptureItemPrices(factureItem) {
+export function buildCaptureItemPrices(factureItem, source = undefined) {
   if (!factureItem || typeof factureItem !== 'object') return {}
 
   const prices = {}
 
-  // unitPriceTtcCents: prefer Pennylane direct unit_amount (€ HT per unit),
-  // fall back to total amount ÷ quantity (both are available on the line).
-  const unitAmountEuros =
-    factureItem.unit_amount != null
-      ? Number(factureItem.unit_amount)
-      : factureItem.amount != null &&
-          factureItem.quantity != null &&
-          Number(factureItem.quantity) > 0
-        ? Number(factureItem.amount) / Number(factureItem.quantity)
-        : null
-  if (unitAmountEuros != null && Number.isFinite(unitAmountEuros)) {
-    prices.unitPriceTtcCents = Math.round(unitAmountEuros * 100)
-  }
+  const unitCents = lineUnitTtcCents(factureItem, source)
+  if (unitCents != null) prices.unitPriceTtcCents = unitCents
 
   // vatRateBp: Pennylane V2 returns vat_rate as a country-coded string like
   // "FR_55" (5.5%), "FR_200" (20%), "FR_100" (10%), "FR_21" (2.1%). The format

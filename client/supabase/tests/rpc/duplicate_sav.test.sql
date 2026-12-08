@@ -25,7 +25,7 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('dup-4-0b-m@example.com', 'RPC40bDup')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE
@@ -55,14 +55,16 @@ DECLARE
   v_tags text[];
   v_assigned bigint;
 BEGIN
-  INSERT INTO sav (member_id, status, invoice_ref, tags)
-  VALUES (v_mem, 'in_progress', 'FAC-DUP-001', ARRAY['urgent'])
+  INSERT INTO sav (member_id, status, invoice_ref, invoice_source, tags)
+  VALUES (v_mem, 'in_progress', '#FA000735', 'prestashop', ARRAY['urgent'])
   RETURNING id, reference INTO v_src_sav, v_src_ref;
 
   SELECT new_sav_id, new_reference
     INTO v_new_sav, v_new_ref
     FROM duplicate_sav(v_src_sav, v_op);
 
+  ASSERT EXISTS (SELECT FROM sav WHERE id = v_new_sav AND invoice_source = 'prestashop'
+    AND invoice_ref = '#FA000735 (copie)');
   IF v_new_sav IS NULL THEN
     RAISE EXCEPTION 'FAIL T1 : new_sav_id NULL';
   END IF;

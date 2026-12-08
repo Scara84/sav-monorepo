@@ -19,6 +19,7 @@ export interface SavListItem {
   closedAt: string | null
   cancelledAt: string | null
   version: number
+  invoiceSource?: 'pennylane' | 'prestashop' | null
   invoiceRef: string
   invoiceSpecialMention: string | null
   totalAmountCents: number

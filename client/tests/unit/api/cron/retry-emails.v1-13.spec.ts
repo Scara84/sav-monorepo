@@ -47,7 +47,8 @@ interface OutboxRow {
 interface State {
   outboxRows: OutboxRow[]
   outboxUpdates: Array<{ id: number; patch: Record<string, unknown> }>
-  membersById: Map<number, { id: number; notification_prefs: Record<string, unknown> }>
+  smtpDelay?: number
+  membersById: Map<number, { id: number; anonymized_at?: string; notification_prefs: Record<string, unknown> }>
   sendMailCalls: Array<{
     to: string
     subject: string
@@ -95,6 +96,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
     const out: Record<string, unknown> = {}
     out['select'] = () => out
     out['or'] = () => out
+    out['neq'] = () => out
     out['lt'] = () => out
     out['lte'] = () => out
     out['gte'] = () => out
@@ -166,6 +168,9 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
         }
         return Promise.resolve({ data: rows, error: null })
       }
+      if (fn === 'shop_refund_notification_ready') {
+        return Promise.resolve({ data: state.outboxRows.some(r => r.id === args.p_id && r.status === 'pending'), error: null })
+      }
       if (fn === 'mark_outbox_sent') {
         const target = state.outboxRows.find((r) => r.id === args['p_id'])
         if (target) target.status = 'sent'
@@ -204,6 +209,7 @@ vi.mock('../../../../api/_lib/clients/smtp', () => ({
       ...(input.account !== undefined ? { account: input.account } : {}),
       ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
     })
+    if (state.smtpDelay) await new Promise(resolve => setTimeout(resolve, state.smtpDelay))
     return { messageId: `<msg-${idx}@x>`, accepted: [input.to], rejected: [] }
   },
   __resetSmtpTransporterForTests: () => undefined,
@@ -230,6 +236,10 @@ vi.mock('../../../../api/_lib/clients/wallet-credit', () => ({
   creditSavWalletAfterEmail: async () => ({ ok: true as const }),
 }))
 
+vi.mock('../../../../api/_lib/pdf/shop-refund', () => ({ renderShopRefundPdf: vi.fn() }))
+import { renderShopRefundPdf } from '../../../../api/_lib/pdf/shop-refund'
+vi.mock('../../../../api/_lib/pdf/shop-voucher', () => ({ renderShopVoucherPdf: vi.fn() }))
+import { renderShopVoucherPdf } from '../../../../api/_lib/pdf/shop-voucher'
 import { runRetryEmails } from '../../../../api/_lib/cron-runners/retry-emails'
 
 function makeRow(overrides: Partial<OutboxRow> = {}): OutboxRow {
@@ -260,6 +270,7 @@ function makeRow(overrides: Partial<OutboxRow> = {}): OutboxRow {
 }
 
 function resetState(): void {
+  delete state.smtpDelay
   state.outboxRows = []
   state.outboxUpdates = []
   state.membersById = new Map()
@@ -553,5 +564,121 @@ describe('runRetryEmails — V1.13 scopable + PJ rebranchée sav_validated', () 
     const r = await runRetryEmails({ requestId: 'req-cap', savId: 12 })
     expect(r.scanned).toBe(0)
     expect(r.sent).toBe(0)
+  })
+})
+
+
+describe('Notification du bon boutique', () => {
+  const snapshot = { savId: 12, memberId: 100, savReference: 'SAV-2026-00123',
+    code: 'WICAR4W1', totalAmountCents: 4567, beneficiaryEmail: 'fixture@example.test' }
+  beforeEach(() => {
+    resetState()
+    vi.mocked(renderShopVoucherPdf).mockReset()
+    state.membersById.set(100, { id: 100, notification_prefs: { status_updates: true } })
+    state.outboxRows = [makeRow({ kind: 'sav_shop_voucher', recipient_email: snapshot.beneficiaryEmail,
+      template_data: snapshot })]
+  })
+
+  it('remet le bon même lorsque le membre désactive les alertes de statut', async () => {
+    state.membersById.set(100, { id: 100, notification_prefs: { status_updates: false } })
+    vi.mocked(renderShopVoucherPdf).mockResolvedValue(Buffer.from('%PDF-fixture'))
+    expect(await runRetryEmails({ requestId: 'remise', savId: 12 })).toMatchObject({ sent: 1, skipped_optout: 0 })
+  })
+
+  it('interrompt la remise si le membre est anonymisé pendant la génération du PDF', async () => {
+    vi.mocked(renderShopVoucherPdf).mockImplementationOnce(async () => {
+      state.membersById.set(100, { id: 100, anonymized_at: '2026-12-03', notification_prefs: { status_updates: false } })
+      return Buffer.from('%PDF-fixture')
+    })
+    expect(await runRetryEmails({ requestId: 'anonyme', savId: 12 })).toMatchObject({ sent: 0, skipped_optout: 1 })
+    expect(state.sendMailCalls).toHaveLength(0)
+  })
+
+  it('attend un SMTP en cours au-delà de dix secondes sans programmer de seconde tentative', async () => {
+    vi.useFakeTimers()
+    try {
+      state.smtpDelay = 11000
+      vi.mocked(renderShopVoucherPdf).mockResolvedValue(Buffer.from('%PDF-fixture'))
+      const delivery = runRetryEmails({ requestId: 'smtp-en-cours', savId: 12 })
+      await vi.advanceTimersByTimeAsync(10001)
+      expect(state.sendMailCalls).toHaveLength(1)
+      expect(state.rpcCalls.some(call => call.fn === 'mark_outbox_failed')).toBe(false)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await delivery).toMatchObject({ sent: 1, failed: 0 })
+    } finally { vi.useRealTimers() }
+  })
+
+  it('préserve la protection du membre supprimé', async () => {
+    state.membersById.clear()
+    expect(await runRetryEmails({ requestId: 'absent', savId: 12 })).toMatchObject({ sent: 0, skipped_optout: 1 })
+    expect(renderShopVoucherPdf).not.toHaveBeenCalled()
+  })
+
+  it('reprend la même notification après une erreur de génération sans expédier de message incomplet', async () => {
+    vi.mocked(renderShopVoucherPdf).mockRejectedValueOnce(new Error('renderer unavailable'))
+      .mockResolvedValueOnce(Buffer.from('%PDF-fixture'))
+    expect(await runRetryEmails({ requestId: 'generation', savId: 12 })).toMatchObject({ failed: 1, sent: 0 })
+    expect(state.sendMailCalls).toHaveLength(0)
+    expect(await runRetryEmails({ requestId: 'reprise', savId: 12 })).toMatchObject({ sent: 1 })
+    expect(await runRetryEmails({ requestId: 'rejeu', savId: 12 })).toMatchObject({ scanned: 0 })
+    expect(state.sendMailCalls).toHaveLength(1)
+    expect(state.sendMailCalls[0]).toMatchObject({ to: snapshot.beneficiaryEmail,
+      html: expect.stringContaining('bon de réduction'), attachments: [{ filename: 'Bon-boutique-SAV-12.pdf', content: Buffer.from('%PDF-fixture') }] })
+    expect(state.creditNoteTtcCalls).toEqual([])
+    expect(state.attachmentResolverCalls).toEqual([])
+  })
+
+  it.each([{ recipient_email: 'autre@example.test' }, { recipient_member_id: null }, { recipient_operator_id: 1 }])(
+    'bloque une destination incohérente', async patch => {
+      Object.assign(state.outboxRows[0]!, patch)
+      expect(await runRetryEmails({ requestId: 'destinataire', savId: 12 })).toMatchObject({ failed: 1 })
+      expect(renderShopVoucherPdf).not.toHaveBeenCalled()
+      expect(state.sendMailCalls).toHaveLength(0)
+    })
+})
+
+describe('Justificatif du remboursement Stripe', () => {
+  const snapshot = { savId: 12, memberId: 100, savReference: 'SAV-2026-00123', refundReference: 're_test',
+    invoiceReference: '#FA000741', lines: [{ name: 'Article', code: 'A', quantity: 1, unit: 'piece',
+      unitNetCents: 4329, coefficient: 1, netCents: 4329, rateBp: 550, taxCents: 238 }],
+    totalAmountCents: 4567, beneficiaryEmail: 'fixture@example.test', testMode: true, confirmedAt: '2026-12-03T08:30:00+00:00' }
+  beforeEach(() => {
+    resetState()
+    vi.mocked(renderShopRefundPdf).mockReset()
+    state.membersById.set(100, { id: 100, notification_prefs: { status_updates: false } })
+    state.outboxRows = [makeRow({ kind: 'sav_shop_refund', recipient_email: snapshot.beneficiaryEmail, template_data: snapshot })]
+  })
+
+  it('reprend une erreur PDF puis expédie la simulation une seule fois', async () => {
+    vi.mocked(renderShopRefundPdf).mockRejectedValueOnce(new Error('fixture')).mockResolvedValueOnce(Buffer.from('%PDF-test'))
+    expect(await runRetryEmails({ requestId: 'generation', savId: 12 })).toMatchObject({ failed: 1, sent: 0 })
+    expect(state.sendMailCalls).toHaveLength(0)
+    expect(await runRetryEmails({ requestId: 'reprise', savId: 12 })).toMatchObject({ sent: 1 })
+    expect(await runRetryEmails({ requestId: 'rejeu', savId: 12 })).toMatchObject({ scanned: 0 })
+    expect(state.sendMailCalls).toMatchObject([{ to: snapshot.beneficiaryEmail, subject: expect.stringContaining('Simulation'),
+      html: expect.stringContaining('mode test'), attachments: [{ filename: 'Justificatif-remboursement-SAV-12.pdf' }] }])
+    expect(state.creditNoteTtcCalls).toEqual([])
+    expect(state.attachmentResolverCalls).toEqual([])
+  })
+
+  it('joint le PDF réel pour une confirmation manuelle en production', async () => {
+    const data = { ...snapshot, testMode: false, manual: true }
+    state.outboxRows[0]!.template_data = data
+    vi.mocked(renderShopRefundPdf).mockResolvedValueOnce(Buffer.from('%PDF-test'))
+    expect(await runRetryEmails({ requestId: 'manuel', savId: 12 })).toMatchObject({ sent: 1 })
+    expect(renderShopRefundPdf).toHaveBeenCalledWith(data)
+    expect(state.sendMailCalls[0]?.html).toContain('Article / A')
+    expect(state.sendMailCalls[0]?.html).toContain('TVA 5,5 %')
+    expect(state.sendMailCalls).toMatchObject([{ to: snapshot.beneficiaryEmail,
+      subject: expect.stringContaining('Justificatif'), html: expect.stringContaining('dépend de votre banque') }])
+  })
+
+  it('interrompt la remise si Stripe retire la confirmation pendant la génération', async () => {
+    vi.mocked(renderShopRefundPdf).mockImplementationOnce(async () => {
+      state.outboxRows[0]!.status = 'cancelled'
+      return Buffer.from('%PDF-test')
+    })
+    expect(await runRetryEmails({ requestId: 'retour', savId: 12 })).toMatchObject({ sent: 0 })
+    expect(state.sendMailCalls).toHaveLength(0)
   })
 })

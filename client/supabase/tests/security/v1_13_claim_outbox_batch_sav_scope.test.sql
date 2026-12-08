@@ -139,7 +139,7 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, first_name, last_name)
 VALUES ('v113-member@example.com', 'Alice', 'V113Member')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

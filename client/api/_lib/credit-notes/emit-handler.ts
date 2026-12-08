@@ -55,6 +55,7 @@ interface SavMemberRow {
 }
 
 interface SavRow {
+  invoice_source: string | null
   id: number
   status: string
   member_id: number
@@ -121,6 +122,12 @@ function normalizeMember(
     return raw[0] as SavMemberRow
   }
   return raw
+}
+
+function rejectShopCredit(res: ApiResponse, requestId: string): void {
+  sendError(res, 'BUSINESS_RULE', 'Une facture boutique ne permet pas d’émettre un avoir comptable.', requestId, {
+    code: 'SHOP_CREDIT_NOTE_UNAVAILABLE',
+  })
 }
 
 function emitCore(savId: number): ApiHandler {
@@ -197,7 +204,7 @@ function emitCore(savId: number): ApiHandler {
         admin
           .from('sav')
           .select(
-            `id, status, member_id, group_id,
+            `id, status, invoice_source, member_id, group_id,
                member:members!inner ( id, is_group_manager, group_id )`
           )
           .eq('id', savId)
@@ -240,6 +247,11 @@ function emitCore(savId: number): ApiHandler {
         sendError(res, 'NOT_FOUND', 'SAV introuvable', requestId, {
           code: 'SAV_NOT_FOUND',
         })
+        return
+      }
+
+      if (sav.invoice_source === 'prestashop') {
+        rejectShopCredit(res, requestId)
         return
       }
 
@@ -465,6 +477,10 @@ function emitCore(savId: number): ApiHandler {
           return
         }
         const { code } = parseExceptionMessage(pg.message ?? '')
+        if (code === 'SHOP_CREDIT_NOTE_UNAVAILABLE') {
+          rejectShopCredit(res, requestId)
+          return
+        }
         if (code === 'SAV_NOT_FOUND') {
           // Race theoretical : le SAV existait à la lecture et a disparu avant
           // le FOR UPDATE de la RPC.

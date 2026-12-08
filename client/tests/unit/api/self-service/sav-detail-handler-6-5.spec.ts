@@ -15,6 +15,7 @@ interface SavRow {
   status: string
   version: number
   member_id: number
+  invoice_source?: string
   group_id: number | null
   received_at: string
   taken_at: string | null
@@ -29,6 +30,7 @@ interface SavRow {
 
 const db = vi.hoisted(() => ({
   rows: [] as SavRow[],
+  compensation: vi.fn(),
   managerRow: null as null | {
     is_group_manager: boolean | null
     anonymized_at: string | null
@@ -136,7 +138,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       if (table === 'members') return makeMembersBuilder()
       return {} as unknown
     },
-    rpc: () => Promise.resolve({ data: null, error: null }),
+    rpc: db.compensation,
   }
   return {
     supabaseAdmin: () => client,
@@ -203,6 +205,7 @@ describe('GET /api/self-service/sav/:id — Story 6.5 scope=group', () => {
   it("S6.5 AC#5 (a) manager voit SAV d'un autre adhérent du groupe → 200 + member exposé, sans email", async () => {
     pushSav({
       id: 200,
+      invoice_source: 'prestashop',
       member_id: 77,
       group_id: 5,
       members: { first_name: 'Jean', last_name: 'Martin', email: 'jean@martin.test' },
@@ -218,6 +221,8 @@ describe('GET /api/self-service/sav/:id — Story 6.5 scope=group', () => {
     const res = mockRes()
     await savDetailHandler(req, res)
     expect(res.statusCode).toBe(200)
+    expect(db.compensation).not.toHaveBeenCalled()
+    expect(res.jsonBody).not.toHaveProperty('data.shopCode')
     const body = res.jsonBody as {
       data: { id: number; member?: { firstName: string | null; lastName: string | null } }
     }
@@ -231,6 +236,50 @@ describe('GET /api/self-service/sav/:id — Story 6.5 scope=group', () => {
     expect(db.capturedSavSelectExpr).not.toMatch(/email/i)
     // .or() utilisé (path manager) — pas .eq('member_id')-only.
     expect(db.capturedOrFilter).toMatch(/member_id\.eq\.42,group_id\.eq\.5/)
+  })
+
+  it.each([
+    ['shop_code', 'confirmed', true], ['shop_code', 'reserved', false], ['shop_code', 'refused', false], ['stripe_refund', 'confirmed', false],
+  ] as const)('session SAV propriétaire, mode %s et statut %s', async (mode, status, visible) => {
+    pushSav({ invoice_source: 'prestashop' })
+    db.compensation.mockResolvedValue({ data: { id: 'reserved-id', sav_id: 123, mode, status,
+      external_reference: 'TEST-CODE', amount_cents: 1990, reserved_by_operator_id: 4 }, error: null })
+    const { savDetailHandler } = await import('../../../../api/_lib/self-service/sav-detail-handler')
+    const res = mockRes()
+    await savDetailHandler(mockReq({ method: 'GET', cookies: { sav_session: memberToken(42) },
+      query: { id: '123' } }), res)
+    expect(res.statusCode).toBe(200)
+    expect(db.compensation).toHaveBeenCalledWith('get_shop_compensation', { p_sav_id: 123 })
+    if (visible) expect(res.jsonBody).toHaveProperty('data.shopCode', { code: 'TEST-CODE', amountCents: 1990 })
+    else expect(JSON.stringify(res.jsonBody)).not.toContain('TEST-CODE')
+  })
+
+  it.each(['error', 'rejection'])('préserve la fiche si la lecture du code échoue (%s)', async (failure) => {
+    pushSav({ invoice_source: 'prestashop' })
+    if (failure === 'error') db.compensation.mockResolvedValue({ error: { code: '500' }, data: null })
+    else db.compensation.mockRejectedValue(new Error('Lecture indisponible'))
+    const { savDetailHandler } = await import('../../../../api/_lib/self-service/sav-detail-handler')
+    const res = mockRes()
+    await savDetailHandler(mockReq({ method: 'GET', cookies: { sav_session: memberToken(42) },
+      query: { id: '123' } }), res)
+    expect(res.statusCode).toBe(200)
+    expect(res.jsonBody).toMatchObject({ data: { id: 123, shopCodeUnavailable: true } })
+    expect(res.jsonBody).not.toHaveProperty('data.shopCode')
+  })
+
+  it('revérifie le propriétaire après une réservation concurrente', async () => {
+    pushSav({ invoice_source: 'prestashop' })
+    db.compensation.mockImplementation(() => {
+      db.rows[0]!.member_id = 77
+      return { data: { sav_id: 123, mode: 'shop_code', status: 'confirmed', external_reference: 'TEST-CODE',
+        amount_cents: 1990 }, error: null }
+    })
+    const { savDetailHandler } = await import('../../../../api/_lib/self-service/sav-detail-handler')
+    const res = mockRes()
+    await savDetailHandler(mockReq({ method: 'GET', cookies: { sav_session: memberToken(42) },
+      query: { id: '123' } }), res)
+    expect(res.statusCode).toBe(404)
+    expect(JSON.stringify(res.jsonBody)).not.toContain('TEST-CODE')
   })
 
   it('S6.5 AC#6 (b) manager hors-groupe → 404 NOT_FOUND (anti-énumération)', async () => {

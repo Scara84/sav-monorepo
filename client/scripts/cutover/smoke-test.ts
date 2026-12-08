@@ -233,7 +233,7 @@ export async function runSmokeTest(
   // --------------------------------------------------------------------------
   // Préparation : sentinel member (D-2 — INSERT ON CONFLICT DO UPDATE)
   // --------------------------------------------------------------------------
-  const sentinelQuery = `INSERT INTO members (email, last_name) VALUES ('${config.smokeEmail}', 'SMOKE-TEST') ON CONFLICT (email) DO UPDATE SET last_name='SMOKE-TEST' RETURNING id`
+  const sentinelQuery = `INSERT INTO members (email, last_name) VALUES ('${config.smokeEmail}', 'SMOKE-TEST') ON CONFLICT (email, identity_source) DO UPDATE SET last_name='SMOKE-TEST' RETURNING id`
   db.queries.push(sentinelQuery)
   smokeMemberId = db.sentinelMemberId
 
@@ -739,7 +739,7 @@ async function main(): Promise<void> {
   // HARDEN-6 (M-2): upsert sentinel member with null check
   const { data: memberData, error: memberErr } = await supabase
     .from('members')
-    .upsert({ email: smokeEmail, last_name: 'SMOKE-TEST' }, { onConflict: 'email' })
+    .upsert({ email: smokeEmail, last_name: 'SMOKE-TEST' }, { onConflict: 'email,identity_source' })
     .select('id')
     .single()
     .then((r) => r, (err: unknown) => ({ data: null, error: err as Error }))

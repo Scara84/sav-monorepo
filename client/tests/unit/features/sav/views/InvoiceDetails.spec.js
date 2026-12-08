@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import InvoiceDetails from '../../../../../src/features/sav/views/InvoiceDetails.vue'
 
@@ -34,6 +34,41 @@ describe('InvoiceDetails navigation guards', () => {
 })
 
 describe('InvoiceDetails référence de la facture', () => {
+  afterEach(() => window.history.replaceState(null, ''))
+
+  it.each(['#FA000042', 'F-2026-1'])('lit la facture et l’adresse hors URL pour %s', (ref) => {
+    const invoice = { invoice_number: ref, line_items: [{ label: 'Pommes', quantity: 3 }] }
+    window.history.replaceState({ invoiceNumber: ref, email: 'test@example.invalid', webhookResponse: JSON.stringify(invoice) }, '')
+    const wrapper = mount(InvoiceDetails, {
+      global: { mocks: { $route: { query: {} } }, stubs: { WebhookItemsList: true } },
+    })
+    expect(wrapper.text()).toContain(ref)
+    expect(wrapper.text()).toContain('test@example.invalid')
+    expect(wrapper.getComponent({ name: 'WebhookItemsList' }).props('items')).toEqual(invoice.line_items)
+  })
+
+  it('propose de relancer la recherche si la page est ouverte directement', () => {
+    const wrapper = mount(InvoiceDetails, {
+      global: { mocks: { $route: { query: {} } }, stubs: { WebhookItemsList: true } },
+    })
+    expect(wrapper.get('[role="alert"]').text()).toContain('Aucune donnée de facture')
+    expect(wrapper.get('router-link').attributes('to')).toBe('/')
+    expect(wrapper.findComponent({ name: 'WebhookItemsList' }).exists()).toBe(false)
+  })
+
+  it.each(['#FA000042', '#IN000042'])('présente les lignes facturées par la boutique pour %s', (ref) => {
+    const invoice = { invoice_number: ref, source: 'prestashop', line_items: [{ label: 'Participation préparation commande', quantity: 1 }] }
+    const wrapper = mount(InvoiceDetails, {
+      global: {
+        mocks: { $route: { query: { webhookResponse: JSON.stringify(invoice) } } },
+        stubs: { WebhookItemsList: true },
+      },
+    })
+    expect(wrapper.text()).toContain(ref)
+    expect(wrapper.text()).not.toContain('Non payée')
+    expect(wrapper.getComponent({ name: 'WebhookItemsList' }).props('items')).toEqual(invoice.line_items)
+  })
+
   it.each([undefined, '   '])('bloque une facture sans référence exploitable', (invoice_number) => {
     const wrapper = mount(InvoiceDetails, {
       global: {

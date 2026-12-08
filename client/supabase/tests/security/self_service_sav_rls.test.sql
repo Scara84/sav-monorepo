@@ -22,11 +22,11 @@ SET LOCAL ROLE service_role;
 
 INSERT INTO members (email, last_name)
 VALUES ('s62-member-a@example.com', 'S62MemberA')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('s62-member-b@example.com', 'S62MemberB')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

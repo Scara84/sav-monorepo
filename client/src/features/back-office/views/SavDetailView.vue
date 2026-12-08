@@ -158,6 +158,10 @@ function scrollToFirstBlocking(event: Event): void {
   if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
+const isShopInvoice = computed(() => sav.value?.invoiceSource === 'prestashop')
+const compensationInProgress = computed(() => ['reserved', 'pending', 'needs_action'].includes(sav.value?.compensation?.status ?? ''))
+const canEditLines = computed(() => sav.value?.status === 'in_progress' && !compensationInProgress.value
+  && sav.value.compensation?.status !== 'confirmed')
 const showPreview = computed(
   () => sav.value?.status === 'in_progress' || sav.value?.status === 'validated'
 )
@@ -195,6 +199,7 @@ const editDraft = reactive<
       unitRequested: string
       qtyArbitrated: string | number
       unitArbitrated: string
+      invoiceVatPercent: string | number
       priceEdited: boolean
       unitPriceEuros: string | number
       creditCoefficient: string | number
@@ -210,7 +215,7 @@ function focusLineControl(id: number, control: string): void {
 }
 
 function beginEditLine(l: SavDetailLine): void {
-  if (sav.value?.status !== 'in_progress' || lineEdit.savingLineId.value !== null) return
+  if (!canEditLines.value || lineEdit.savingLineId.value !== null) return
   lineError.value = null
   const previous = lineEdit.editingLineId.value
   if (previous !== null) delete editDraft[previous]
@@ -219,6 +224,7 @@ function beginEditLine(l: SavDetailLine): void {
     unitRequested: l.unitRequested,
     qtyArbitrated: l.qtyArbitrated ?? '',
     unitArbitrated: l.unitArbitrated ?? l.unitInvoiced ?? '',
+    invoiceVatPercent: '',
     priceEdited: false,
     // V1.9-B.2 — pre-fill PU TTC arbitré : override ?? facture (DN-4 pattern étendu)
     unitPriceEuros: (() => {
@@ -245,8 +251,8 @@ function cancelEditLine(): void {
   }
 }
 
-watch(() => sav.value?.status, (status) => {
-  if (status && status !== 'in_progress' && lineEdit.editingLineId.value !== null) cancelEditLine()
+watch(canEditLines, (allowed) => {
+  if (!allowed && lineEdit.editingLineId.value !== null) cancelEditLine()
 })
 
 // P2 (CR Blind-5) : locale FR — accepter virgule comme séparateur décimal.
@@ -263,7 +269,7 @@ function isEmptyDraftField(v: unknown): boolean {
 
 async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
   const draft = editDraft[l.id]
-  if (!draft || sav.value?.status !== 'in_progress' || lineEdit.savingLineId.value !== null) return
+  if (!draft || !canEditLines.value || lineEdit.savingLineId.value !== null) return
   lineError.value = null
   const row = (event.currentTarget as HTMLElement).closest('tbody')
   const inputs = row?.querySelectorAll<HTMLInputElement>('input[data-quantity]')
@@ -287,6 +293,16 @@ async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
     return
   }
   const patch: Record<string, unknown> = {}
+  if (sav.value?.invoiceSource === 'prestashop' && l.vatRateBpSnapshot === null && !isEmptyDraftField(draft.invoiceVatPercent)) {
+    const rate = parseLocaleNumber(draft.invoiceVatPercent)
+    const bp = Math.round(rate * 100)
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100 || bp / 100 !== rate) {
+      lineError.value = { id: l.id, message: 'Saisissez un taux de TVA de 0 à 100 %, avec deux décimales maximum.' }
+      focusLineControl(l.id, 'edit-invoice-vat')
+      return
+    }
+    patch['vatRateBpSnapshot'] = bp
+  }
   const qtyReq = parseLocaleNumber(draft.qtyRequested)
   if (Number.isFinite(qtyReq) && qtyReq !== l.qtyRequested) patch['qtyRequested'] = qtyReq
   if (draft.unitRequested && draft.unitRequested !== l.unitRequested)
@@ -328,7 +344,7 @@ async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
   const result = await lineEdit.savePatch(l.id, patch)
   if (!result.ok) {
     if (result.error.code === 'VERSION_CONFLICT') {
-      toastMessage.value = 'Rechargez, le SAV a été modifié par un autre utilisateur.'
+      showToast('Rechargez, le SAV a été modifié par un autre utilisateur.')
       lineEdit.cancelEdit()
       delete editDraft[l.id]
       lineError.value = { id: l.id, message: 'Le dossier a changé. Vérifiez les valeurs rechargées avant de reprendre.' }
@@ -351,15 +367,15 @@ async function saveEditLine(l: SavDetailLine, event: Event): Promise<void> {
 }
 
 async function deleteLineConfirmed(l: SavDetailLine): Promise<void> {
-  if (!confirmFn(`Supprimer la ligne ${l.lineNumber ?? l.position} (${l.productNameSnapshot}) ?`))
+  if (!canEditLines.value || !confirmFn(`Supprimer la ligne ${l.lineNumber ?? l.position} (${l.productNameSnapshot}) ?`))
     return
   const result = await lineEdit.deleteLine(l.id)
   if (!result.ok) {
     if (result.error.code === 'VERSION_CONFLICT') {
-      toastMessage.value = 'Rechargez, le SAV a été modifié par un autre utilisateur.'
+      showToast('Rechargez, le SAV a été modifié par un autre utilisateur.')
       await refresh()
     } else {
-      toastMessage.value = result.error.message
+      showToast(result.error.message)
     }
   }
 }
@@ -377,7 +393,7 @@ function confirmFn(message: string): boolean {
 // Modal ajout ligne
 const addLineOpen = ref(false)
 function openAddLine(): void {
-  addLineOpen.value = true
+  if (canEditLines.value) addLineOpen.value = true
 }
 
 // Story 4.8 — Modal import prix fournisseur
@@ -392,7 +408,7 @@ function closeImportSupplierOnEsc(e?: KeyboardEvent): void {
 async function onImportApplied(): Promise<void> {
   // Refresh pour afficher les nouveaux prix fournisseur et marges
   await refresh()
-  toastMessage.value = 'Prix fournisseur importés avec succès.'
+  showToast('Prix fournisseur importés avec succès.', 'success')
 }
 async function handleAddLineCreate(body: {
   productCodeSnapshot: string
@@ -403,16 +419,21 @@ async function handleAddLineCreate(body: {
   vatRateBpSnapshot?: number
   creditCoefficient?: number
 }): Promise<void> {
+  if (!canEditLines.value) return
   const result = await lineEdit.createLine({ ...body })
   if (!result.ok) {
-    toastMessage.value = result.error.message
+    showToast(result.error.message)
     return
   }
   addLineOpen.value = false
 }
 
 // Bouton Valider
-const toastMessage = ref<string | null>(null)
+type ToastKind = 'error' | 'success'
+const toastMessage = ref<{ text: string; kind: ToastKind } | null>(null)
+function showToast(text: string, kind: ToastKind = 'error') {
+  toastMessage.value = { text, kind }
+}
 const canValidate = computed<boolean>(() => {
   const lines = sav.value?.lines ?? []
   return lines.length > 0 && lines.every((l) => l.validationStatus === 'ok')
@@ -425,25 +446,122 @@ const {
   retryable: identityRetryable, retry: retryIdentity,
 } = useCurrentUser()
 const isOperator = computed(() => currentUser.value?.type === 'operator')
-const showValidateButton = computed(() => isOperator.value && allowsTransition('validated'))
+type ShopMode = 'shop_code' | 'stripe_refund'
+const submittingCompensation = ref(false)
+const refundReference = ref('')
+const refundAttested = ref(false)
+const validAttestation = computed(() => refundAttested.value && /^re_[A-Za-z0-9_]+$/.test(refundReference.value))
+watch(savId, () => {
+  refundReference.value = ''
+  refundAttested.value = false
+})
+const mayChooseCompensation = computed(() => isOperator.value && (
+  currentUser.value?.role === 'admin' || (currentUser.value?.role === 'sav-operator' && currentUser.value.sub === sav.value?.assignedTo)
+))
+const knownRefund = computed(() => {
+  const op = sav.value?.compensation
+  return op && op.status !== 'unavailable' && op.mode === 'stripe_refund'
+    && !op.manualRefund && ['pending', 'confirmed', 'needs_action'].includes(op.status) && op.externalReference && op.reservationId
+    ? op : null
+})
+const invoiceLimitCents = computed(() => (sav.value?.lines ?? []).reduce((total, line) =>
+  total + Math.round((line.qtyInvoiced ?? 0) * (line.unitPriceTtcCents ?? 0)), 0))
+const refundAmountCents = computed(() => {
+  let total = 0
+  for (const line of sav.value?.lines ?? []) {
+    if (line.validationStatus !== 'ok' || line.qtyArbitrated == null ||
+      line.creditAmountCents == null || line.vatRateBpSnapshot == null) return 0
+    total += line.creditAmountCents + Math.round(line.creditAmountCents * line.vatRateBpSnapshot / 10000)
+  }
+  return total
+})
+const exceedsInvoiceLimit = computed(() => refundAmountCents.value > invoiceLimitCents.value)
+function maySubmitCompensation(mode: ShopMode): boolean {
+  const dossier = sav.value
+  if (!dossier || !isShopInvoice.value || !mayChooseCompensation.value) return false
+  if (!(mode === 'shop_code' ? dossier.shopCodeAvailable : dossier.stripeRefundAvailable)) return false
+  const operation = dossier.compensation
+  if (operation?.status === 'unavailable') return false
+  if (operation && operation.status !== 'refused' && operation.status !== 'failed') {
+    return ((mode === 'shop_code' && operation.status === 'reserved') || Boolean(knownRefund.value)) && operation.mode === mode
+  }
+  if (mode === 'stripe_refund' && (dossier.status !== 'in_progress' || exceedsInvoiceLimit.value)) return false
+  if (operation && !operation.reservationId) return false
+  return ['in_progress', 'validated'].includes(dossier.status) && canValidate.value &&
+    (mode === 'stripe_refund' ? refundAmountCents.value > 0 : !preview.anyLineBlocking.value && preview.totalTtcCents.value > 0) && !creditNote.value && !creditNoteDegraded.value
+}
+const canIssueShopCode = computed(() => maySubmitCompensation('shop_code'))
+const canRefund = computed(() => maySubmitCompensation('stripe_refund'))
+const compensationLabels = {
+  reserved: 'Montant réservé', pending: 'Remboursement en attente chez Stripe',
+  needs_action: 'Intervention requise. Consultez le remboursement dans Stripe en mode test avec sa référence.',
+  confirmed: 'Compensation confirmée', refused: 'Compensation refusée', failed: 'Échec du remboursement Stripe',
+}
+async function submitCompensation(mode: ShopMode): Promise<void> {
+  const id = sav.value?.id
+  if (!id || submittingCompensation.value || !maySubmitCompensation(mode)) return
+  const current = sav.value?.compensation
+  const tracking = knownRefund.value
+  const resume = current?.status === 'reserved' ? current : tracking
+  const retryId = current?.status === 'refused' || current?.status === 'failed' ? current.reservationId : undefined
+  const isCode = mode === 'shop_code'
+  const amountCents = resume?.amountCents ?? (isCode ? preview.totalTtcCents.value : refundAmountCents.value)
+  const label = isCode ? 'le code boutique' : 'le remboursement Stripe'
+  const prompt = retryId
+    ? `La tentative précédente a échoué. Confirmer une nouvelle tentative pour ${label} de ${formatEur(amountCents)} TTC ?`
+    : `Confirmer ${label} de ${formatEur(amountCents)} TTC pour ce dossier ?`
+  if (!isCode && !tracking && !validAttestation.value) return
+  if (!tracking && !window.confirm(prompt)) return
+  submittingCompensation.value = true
+  try {
+    const endpoint = isCode ? 'shop-code' : 'stripe-refund'
+    const response = await fetch(`/api/sav/${id}/${endpoint}`, {
+      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(tracking ? { refreshReservationId: tracking.reservationId } : { amountCents, expectedPreviousReservationId: retryId, ...(!isCode && { refundReference: refundReference.value, attested: true }) }), signal: AbortSignal.timeout(25_000),
+    })
+    const result = await response.json()
+    if (savId.value !== id) return
+    if (response.ok) {
+      const message = isCode ? 'Code boutique disponible sur la fiche.' : tracking ? 'Suivi du remboursement actualisé.' : 'Remboursement confirmé et dossier validé.'
+      showToast(message, 'success')
+    } else {
+      showToast(result.error?.message ?? 'Compensation non confirmée.')
+    }
+  } catch {
+    if (savId.value === id) showToast('Réponse interrompue. Vérifiez le suivi avant de reprendre.')
+  } finally {
+    if (savId.value === id) await refresh()
+    submittingCompensation.value = false
+  }
+}
+const confirmedShopCode = computed(() => {
+  const operation = sav.value?.compensation
+  return isShopInvoice.value && operation?.status === 'confirmed' && operation.mode === 'shop_code' && Boolean(operation.externalReference)
+})
+const confirmedRefund = computed(() => {
+  const operation = sav.value?.compensation
+  return isShopInvoice.value && operation?.status === 'confirmed' && operation.mode === 'stripe_refund' && operation.refundDocumentReady === true
+})
+const showValidateButton = computed(() =>
+  isOperator.value && (!isShopInvoice.value || Boolean(creditNote.value) || confirmedShopCode.value || confirmedRefund.value) && allowsTransition('validated')
+)
 const validating = ref(false)
 
-// Story V1.13 AC#8 (D-1=a, D-5) — gate « Valider » :
-// PDF avoir requis (creditNote.pdfWebUrl présent) + creditNote non dégradé.
-// Priorité du title : lignes en erreur > bon SAV manquant > nominal.
 const hasCreditNotePdf = computed<boolean>(() => Boolean(creditNote.value?.pdfWebUrl))
-const validateGateAllowsPdf = computed<boolean>(
-  () => hasCreditNotePdf.value && !creditNoteDegraded.value
+const validationDocumentReady = computed<boolean>(
+  () => confirmedShopCode.value || confirmedRefund.value || (hasCreditNotePdf.value && !creditNoteDegraded.value)
 )
 const validateDisabled = computed<boolean>(
-  () => !canValidate.value || !validateGateAllowsPdf.value || validating.value
+  () => !canValidate.value || !validationDocumentReady.value || validating.value
 )
 const validateTitle = computed<string>(() => {
   if (!sav.value?.lines.length) return 'Ajoutez une ligne avant de valider'
   if (!canValidate.value) return 'Corrige les lignes en erreur avant de valider'
+  if (confirmedRefund.value) return 'Valider le SAV et envoyer le justificatif du remboursement simulé en PDF'
+  if (confirmedShopCode.value) return 'Valider le SAV et envoyer le bon boutique en PDF'
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier le bon SAV'
   if (creditNote.value && !hasCreditNotePdf.value) return 'Le PDF du bon SAV doit être disponible avant la validation'
-  if (!validateGateAllowsPdf.value) return "Générez d'abord le bon SAV"
+  if (!validationDocumentReady.value) return "Générez d'abord le bon SAV"
   return 'Valider le SAV'
 })
 
@@ -486,13 +604,13 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
     })
     // CR F-8 : 401/403 — session perdue → redirect login (cohérent useSavDetail).
     if (res.status === 401 || res.status === 403) {
-      toastMessage.value = 'Session expirée — reconnexion nécessaire.'
+      showToast('Session expirée — reconnexion nécessaire.')
       if (typeof window !== 'undefined') window.location.href = '/admin/login'
       return false
     }
     // CR F-8 : 404 — SAV introuvable / supprimé entre-temps.
     if (res.status === 404) {
-      toastMessage.value = 'SAV introuvable — il a peut-être été supprimé.'
+      showToast('SAV introuvable — il a peut-être été supprimé.')
       return false
     }
     if (res.status === 422) {
@@ -502,37 +620,57 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
       const code = body?.error?.details?.code
       if (code === 'LINES_BLOCKED') {
         await refresh()
-        toastMessage.value = 'Des lignes sont encore en erreur — valider impossible.'
+        showToast('Des lignes sont encore en erreur — valider impossible.')
         opts.onLinesBlocked?.()
+        return false
+      }
+      if (code === 'SHOP_REFUND_DELIVERY_PENDING') {
+        await refresh()
+        showToast('La clôture sera disponible après l’envoi du justificatif de remboursement.')
+        return false
+      }
+      if (code === 'SHOP_REFUND_CLOSURE_BLOCKED') {
+        await refresh()
+        showToast('Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.')
+        return false
+      }
+      if (code === 'SHOP_REFUND_REQUIRED') {
+        await refresh()
+        showToast('Le remboursement Stripe doit être confirmé avant la validation.')
+        return false
+      }
+      if (code === 'SHOP_CODE_REQUIRED') {
+        await refresh()
+        showToast('Le code boutique doit être confirmé avant la validation.')
         return false
       }
       if (code === 'CREDIT_NOTE_PDF_REQUIRED') {
         // Story V1.13 AC#8 (e) — race UI : l'opérateur a cliqué avant que le
         // poll PDF n'arrive, le serveur tranche. Libellé PO D-5.
         await refresh()
-        toastMessage.value = "Générez d'abord le bon SAV (émettez l'avoir)."
+        showToast("Générez d'abord le bon SAV (émettez l'avoir).")
         return false
       }
       if (code === 'INVALID_TRANSITION') {
         await refresh()
-        toastMessage.value = 'Transition non autorisée — le SAV a été rechargé.'
+        showToast('Transition non autorisée — le SAV a été rechargé.')
         return false
       }
-      toastMessage.value = 'Action refusée par le serveur.'
+      showToast('Action refusée par le serveur.')
       return false
     }
     if (res.status === 409) {
-      toastMessage.value = 'Version périmée — le SAV sera rechargé.'
+      showToast('Version périmée — le SAV sera rechargé.')
       await refresh()
       return false
     }
     // CR F-5 : 400 — validation Zod côté serveur (note >500 chars, etc.).
     if (res.status === 400) {
-      toastMessage.value = 'Données invalides — vérifie le motif (max 500 caractères).'
+      showToast('Données invalides — vérifie le motif (max 500 caractères).')
       return false
     }
     if (!res.ok) {
-      toastMessage.value = `Échec ${target} (erreur serveur).`
+      showToast(`Échec ${target} (erreur serveur).`)
       return false
     }
     const body = (await res.json().catch(() => null)) as {
@@ -544,17 +682,18 @@ async function transitionStatus(target: SavStatus, opts: TransitionOptions = {})
     const walletWarnings = body?.data?.walletWarnings ?? []
     if (target === 'validated' && walletWarnings.length > 0) {
       const firstMessage = walletWarnings[0]?.message?.trim()
-      toastMessage.value =
+      showToast(
         firstMessage && firstMessage.length > 0
           ? firstMessage
           : "SAV validé, mais un problème est survenu pendant le crédit wallet."
+      )
     }
     return true
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') {
-      toastMessage.value = 'La requête a pris trop de temps, réessayez.'
+      showToast('La requête a pris trop de temps, réessayez.')
     } else {
-      toastMessage.value = e instanceof Error ? e.message : 'Erreur réseau'
+      showToast(e instanceof Error ? e.message : 'Erreur réseau')
     }
     return false
   } finally {
@@ -576,8 +715,15 @@ function isTransitioning(s: SavStatus): boolean {
 // Boutons header — lisibilité Vue.
 const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
-const showCloseButton = computed(() => allowsTransition('closed'))
-const showCancelButton = computed(() => allowsTransition('cancelled'))
+const failedRefundBlocksClosure = computed(() => isShopInvoice.value && sav.value?.status === 'validated'
+  && sav.value.compensation?.status !== 'unavailable' && sav.value.compensation?.refundBlocksClosure === true)
+const manualDelivery = computed(() => {
+  const operation = sav.value?.compensation
+  return operation?.status === 'confirmed' && operation.manualRefund ? operation.deliveryStatus ?? 'unavailable' : null
+})
+const waitingForDelivery = computed(() => manualDelivery.value !== null && manualDelivery.value !== 'sent')
+const showCloseButton = computed(() => !waitingForDelivery.value && !compensationInProgress.value && !failedRefundBlocksClosure.value && allowsTransition('closed'))
+const showCancelButton = computed(() => !compensationInProgress.value && allowsTransition('cancelled'))
 
 async function receiveSav(): Promise<void> {
   await transitionStatus('received')
@@ -586,10 +732,11 @@ async function startSav(): Promise<void> {
   await transitionStatus('in_progress')
 }
 async function closeSav(): Promise<void> {
-  if (!confirmFn('Clôturer ce SAV ? L’état "clos" est définitif.')) return
+  if (!showCloseButton.value || !confirmFn('Clôturer ce SAV ? L’état "clos" est définitif.')) return
   await transitionStatus('closed')
 }
 async function cancelSav(): Promise<void> {
+  if (!showCancelButton.value) return
   const raw = window.prompt('Motif (optionnel) — annuler ce SAV ?')
   // null = clic Annuler dans la prompt → on n'annule pas le SAV
   if (raw === null) return
@@ -604,6 +751,7 @@ async function cancelSav(): Promise<void> {
 const showEmitCreditButton = computed<boolean>(
   () =>
     isOperator.value &&
+    !isShopInvoice.value &&
     (sav.value?.status === 'validated' || sav.value?.status === 'in_progress') &&
     !creditNote.value &&
     !creditNoteDegraded.value
@@ -679,6 +827,11 @@ async function submitEmit(): Promise<void> {
       } | null
       if (emitDialogSavId.value !== dossierId) return
       const detailsCode = body?.error?.details?.code
+      if (detailsCode === 'SHOP_CREDIT_NOTE_UNAVAILABLE') {
+        emitDialogSavId.value = null
+        await refresh()
+        return
+      }
       if (detailsCode === 'CREDIT_NOTE_ALREADY_ISSUED') {
         // CR F-4 : refresh d'abord (pour exposer l'avoir existant côté UI),
         // puis fermer la modale et afficher le toast — l'opérateur voit la
@@ -687,7 +840,7 @@ async function submitEmit(): Promise<void> {
         if (emitDialogSavId.value !== dossierId) return
         maybeStartPdfPoll()
         emitDialogSavId.value = null
-        toastMessage.value = `Un avoir a déjà été émis (n°${body?.error?.details?.number_formatted ?? '?'}).`
+        showToast(`Un avoir a déjà été émis (n°${body?.error?.details?.number_formatted ?? '?'}).`)
         return
       }
       if (detailsCode === 'NO_VALID_LINES') {
@@ -752,7 +905,10 @@ const creditNotePdfPhase = computed<'ready' | 'pending' | 'failed'>(() =>
 )
 
 const accountingInstruction = computed(() => {
-  if (!isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
+  if (failedRefundBlocksClosure.value) return 'Le remboursement n’est plus confirmé. Confirmez une compensation avant de clôturer.'
+  if (confirmedRefund.value && showValidateButton.value) return 'La validation enverra le justificatif du remboursement simulé en PDF à l’adresse de la commande.'
+  if (confirmedShopCode.value && showValidateButton.value) return 'La validation enverra le bon de réduction en PDF à son bénéficiaire.'
+  if (isShopInvoice.value || !isOperator.value || !(showValidateButton.value || sav.value?.status === 'validated')) return ''
   if (creditNoteDegraded.value) return 'Rechargez la fiche pour vérifier si un avoir a déjà été émis.'
   if (creditNote.value && !hasCreditNotePdf.value) {
     const number = creditNote.value.numberFormatted
@@ -940,6 +1096,7 @@ const STATUS_LABEL: Record<string, string> = {
 const VALIDATION_COLOR: Record<string, string> = {
   ok: 'validation-ok',
   warning: 'validation-warn',
+  to_calculate: 'validation-warning',
   error: 'validation-err',
   // V1.9-B — DN-1 Option A : nouveau statut orange (arbitrage opérateur requis)
   awaiting_arbitration: 'validation-warning',
@@ -1435,6 +1592,10 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <dt>Facture</dt>
             <dd>{{ sav.invoiceRef || '—' }}</dd>
           </div>
+          <div v-if="sav.invoiceSource">
+            <dt>Origine de la facture</dt>
+            <dd>{{ sav.invoiceSource === 'prestashop' ? 'Boutique' : 'Commande groupée' }}</dd>
+          </div>
           <div>
             <dt>Commande groupe</dt>
             <dd>{{ sav.invoiceSpecialMention || '—' }}</dd>
@@ -1464,7 +1625,51 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <dt>Lignes validées HT</dt>
             <dd>{{ sav.totalAmountCents == null ? 'Indisponible' : formatEur(sav.totalAmountCents) }}</dd>
           </div>
-          <div>
+          <div v-if="isShopInvoice">
+            <dt>Compensation boutique</dt>
+            <dd v-if="sav.compensation?.status === 'unavailable'">Suivi de la compensation indisponible</dd>
+            <template v-else-if="sav.compensation">
+              <dd>{{ sav.compensation.mode === 'shop_code' ? 'Code de réduction' : 'Remboursement Stripe' }} · {{ formatEur(sav.compensation.amountCents) }} TTC</dd>
+              <dd>{{ compensationLabels[sav.compensation.status] }}</dd>
+              <dd v-if="sav.compensation.externalReference">Référence {{ sav.compensation.externalReference }}</dd>
+            </template>
+            <template v-else>
+              <dd v-if="!canIssueShopCode">Code de réduction indisponible</dd>
+              <dd v-if="!canRefund">Remboursement indisponible</dd>
+            </template>
+            <dd v-if="sav.refundOrderEmailKnown === false && sav.status === 'in_progress' && !sav.compensation">
+              L’adresse de la commande est inconnue. Vérifiez le dossier avant tout remboursement dans Stripe.
+            </dd>
+            <dd v-if="exceedsInvoiceLimit && sav.status === 'in_progress' && !knownRefund">
+              Le montant arbitré dépasse le total facturé des lignes ({{ formatEur(invoiceLimitCents) }} TTC).
+              Revoyez l’arbitrage avant d’effectuer le remboursement dans Stripe.
+            </dd>
+            <dd v-if="manualDelivery">
+              {{ manualDelivery === 'sent' ? 'Justificatif PDF envoyé à l’adresse de la commande.' :
+                manualDelivery === 'pending' ? 'Justificatif PDF en attente d’envoi.' : 'Envoi du justificatif PDF en échec ou indisponible.' }}
+              <button v-if="waitingForDelivery" type="button" class="workflow-btn" @click="refresh()">Actualiser l’envoi</button>
+            </dd>
+            <dd v-if="canRefund">
+              <template v-if="!knownRefund">
+                <p>Facture {{ sav.invoiceRef }} · dossier {{ sav.reference }}</p>
+                <p>{{ sav.manualRefundTestMode === false ? 'Mode réel · Le client recevra un justificatif de remboursement.' : 'Mode test · Le justificatif envoyé au client indiquera une simulation.' }}</p>
+                <p>Montant du remboursement effectué dans Stripe : {{ formatEur(refundAmountCents) }} TTC</p>
+                <label>Référence du remboursement Stripe
+                  <input v-model.trim="refundReference" maxlength="255" placeholder="re_…" autocomplete="off">
+                </label>
+                <label><input v-model="refundAttested" type="checkbox" data-testid="refund-attested"> J’atteste que ce montant a été remboursé avec succès dans Stripe pour cette commande.</label>
+              </template>
+              <button type="button" class="workflow-btn" :disabled="submittingCompensation || (!knownRefund && !validAttestation)" @click="submitCompensation('stripe_refund')">
+                {{ knownRefund ? 'Actualiser le remboursement' : 'Confirmer le remboursement' }}
+              </button>
+            </dd>
+            <dd v-if="canIssueShopCode">
+              <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('shop_code')">
+                {{ sav.compensation?.status === 'reserved' ? 'Reprendre l’émission du code' : 'Émettre un code boutique' }}
+              </button>
+            </dd>
+          </div>
+          <div v-else>
             <dt>Avoir</dt>
             <dd v-if="creditNoteDegraded">Information indisponible</dd>
             <dd v-else-if="creditNote"><a href="#credit-note-title">{{ creditNote.numberFormatted }} · {{ formatEur(creditNote.totalTtcCents) }} TTC</a></dd>
@@ -1764,8 +1969,17 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   ]"
                   :title="l.validationMessage ?? ''"
                 >
-                  {{ l.validationStatus }}
+                  {{ l.validationStatus === 'to_calculate' ? 'À calculer' : l.validationStatus }}
                 </span>
+                <template v-if="sav.invoiceSource === 'prestashop' && l.vatRateBpSnapshot === null">
+                  <label v-if="lineEdit.editingLineId.value === l.id && editDraft[l.id]">
+                    TVA sur la facture (%)
+                    <input :id="`edit-invoice-vat-${l.id}`" v-model="editDraft[l.id]!.invoiceVatPercent"
+                      type="text" inputmode="decimal" class="cell-input"
+                      @keydown.enter.prevent="saveEditLine(l, $event)" />
+                  </label>
+                  <small v-else>TVA de la facture à renseigner.</small>
+                </template>
               </td>
               <!-- Actions -->
               <td class="actions-cell">
@@ -1773,7 +1987,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm line-save"
-                    :disabled="lineEdit.savingLineId.value !== null || sav.status !== 'in_progress'"
+                    :disabled="lineEdit.savingLineId.value !== null || !canEditLines"
                     :data-testid="`save-line-${l.id}`"
                     @click="saveEditLine(l, $event)"
                   >
@@ -1792,7 +2006,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm"
-                    :disabled="sav.status !== 'in_progress'"
+                    :disabled="!canEditLines"
                     :id="`edit-line-${l.id}`"
                     :data-testid="`edit-line-${l.id}`"
                     @click="beginEditLine(l)"
@@ -1802,7 +2016,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   <button
                     type="button"
                     class="btn-sm btn-danger"
-                    :disabled="sav.status !== 'in_progress'"
+                    :disabled="!canEditLines"
                     :data-testid="`delete-line-${l.id}`"
                     @click="deleteLineConfirmed(l)"
                   >
@@ -1871,7 +2085,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           </span>
         </div>
 
-        <div v-if="sav.status === 'in_progress'" class="lines-actions">
+        <div v-if="canEditLines" class="lines-actions">
           <button
             type="button"
             class="btn-primary"
@@ -1884,7 +2098,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
       </section>
 
       <AddLineDialog
-        :open="addLineOpen"
+        :open="addLineOpen && canEditLines"
         :saving="lineEdit.savingLineId.value === -1"
         @create="handleAddLineCreate"
         @cancel="addLineOpen = false"
@@ -1898,8 +2112,8 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
         @applied="onImportApplied"
       />
 
-      <div v-if="toastMessage" class="toast toast-error" role="alert" data-testid="sav-toast">
-        {{ toastMessage }}
+      <div v-if="toastMessage" class="toast" :class="`toast-${toastMessage.kind}`" :role="toastMessage.kind === 'success' ? 'status' : 'alert'" data-testid="sav-toast">
+        {{ toastMessage.text }}
         <button type="button" class="toast-close" @click="toastMessage = null">×</button>
       </div>
 
@@ -2008,7 +2222,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
            fermer (cohérent contract `aria-modal=true`). Le clic sur la modale
            elle-même ne propage pas (`@click.stop`). -->
       <div
-        v-if="emitDialogSavId === savId && isOperator"
+        v-if="emitDialogSavId === savId && showEmitCreditButton"
         ref="emitDialog"
         class="modal-backdrop"
         role="dialog"
@@ -2086,7 +2300,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
         aria-labelledby="preview-title"
         data-testid="sav-preview-credit-note"
       >
-        <h2 id="preview-title">Aperçu avoir</h2>
+        <h2 id="preview-title">{{ isShopInvoice ? 'Aperçu de la compensation' : 'Aperçu avoir' }}</h2>
         <div
           v-if="preview.anyLineBlocking.value"
           class="preview-blocking"
@@ -2094,7 +2308,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
           aria-live="polite"
           data-testid="sav-preview-blocking"
         >
-          {{ preview.blockingCount.value }} ligne(s) bloquante(s) — aucun avoir ne peut être émis
+          {{ preview.blockingCount.value }} ligne(s) bloquante(s)<template v-if="!isShopInvoice"> — aucun avoir ne peut être émis</template>
           <a
             v-if="firstBlockingLineId !== null"
             :href="`#sav-line-${firstBlockingLineId}`"
@@ -3209,6 +3423,11 @@ tbody.sav-line-group[data-blocking='true'] > tr > td:first-child {
   z-index: 100;
   max-width: 420px;
   font-size: 0.875rem;
+}
+.toast-success {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
 }
 .toast-error {
   background: #fee2e2;

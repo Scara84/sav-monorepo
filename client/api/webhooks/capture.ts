@@ -1,3 +1,4 @@
+import { verifyCaptureInvoice } from '../_lib/sav/verify-capture-invoice'
 import { withRateLimit } from '../_lib/middleware/with-rate-limit'
 import { ensureRequestId } from '../_lib/request-id'
 import { sendError } from '../_lib/errors'
@@ -175,7 +176,20 @@ const coreHandler: ApiHandler = async (req, res) => {
     sendError(res, 'VALIDATION_FAILED', 'Payload invalide', requestId, details)
     return
   }
-  const payload: CaptureWebhookPayload = parse.data
+  let payload: CaptureWebhookPayload | null
+  try {
+    payload = await verifyCaptureInvoice(parse.data)
+  } catch {
+    await markInboxProcessed(inbox.id, 'INVOICE_READ_FAILED')
+    res.setHeader('Retry-After', '30')
+    sendError(res, 'DEPENDENCY_DOWN', 'Service de lecture de la facture indisponible', requestId)
+    return
+  }
+  if (!payload) {
+    await markInboxProcessed(inbox.id, 'INVOICE_MISMATCH')
+    sendError(res, 'VALIDATION_FAILED', 'La sélection ne correspond pas à la facture.', requestId)
+    return
+  }
 
   // --- 7. Appel RPC atomique (AC #7) ---
   try {

@@ -24,7 +24,7 @@ ON CONFLICT (azure_oid) DO NOTHING;
 
 INSERT INTO members (email, last_name)
 VALUES ('rpc-4-4-m@example.com', 'RPC44')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE
@@ -37,7 +37,7 @@ BEGIN
   SELECT id INTO v_mem FROM members   WHERE email     = 'rpc-4-4-m@example.com';
 
   INSERT INTO sav (member_id, status) VALUES (v_mem, 'in_progress') RETURNING id INTO v_sav_1;
-  INSERT INTO sav (member_id, status) VALUES (v_mem, 'in_progress') RETURNING id INTO v_sav_2;
+  INSERT INTO sav (member_id, status, invoice_source) VALUES (v_mem, 'in_progress', 'pennylane') RETURNING id INTO v_sav_2;
 
   PERFORM set_config('test.op_id',    v_op::text,    false);
   PERFORM set_config('test.mem_id',   v_mem::text,   false);
@@ -212,6 +212,32 @@ BEGIN
   END IF;
 
   RAISE NOTICE 'OK Test 4 (CR 4.4 P7) : 2 RPC back-to-back → 1 succès + 1 unique_violation, last_number avance de +1 (= %)', v_after - v_before;
+END $$;
+
+-- Une facture boutique ne consomme aucun numéro, quel que soit le type demandé.
+DO $$
+DECLARE
+  v_op bigint := current_setting('test.op_id')::bigint;
+  v_mem bigint := current_setting('test.mem_id')::bigint;
+  v_sav bigint;
+  v_before bigint;
+  v_bon_type text;
+BEGIN
+  INSERT INTO sav (member_id, status, invoice_source) VALUES (v_mem, 'in_progress', 'prestashop')
+    RETURNING id INTO v_sav;
+  SELECT last_number INTO STRICT v_before FROM credit_number_sequence WHERE id = 1;
+  FOREACH v_bon_type IN ARRAY ARRAY['AVOIR', 'VIREMENT BANCAIRE', 'PAYPAL'] LOOP
+    BEGIN
+      PERFORM issue_credit_number(v_sav, v_bon_type, 10000, 0, 550, 10550, v_op);
+      RAISE EXCEPTION 'Émission boutique acceptée';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM <> 'SHOP_CREDIT_NOTE_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+  END LOOP;
+  IF (SELECT last_number FROM credit_number_sequence WHERE id = 1) IS DISTINCT FROM v_before
+    OR EXISTS (SELECT 1 FROM credit_notes WHERE sav_id = v_sav) THEN
+    RAISE EXCEPTION 'La demande boutique a modifié la comptabilité';
+  END IF;
 END $$;
 
 -- ROLLBACK pour garder la DB propre.

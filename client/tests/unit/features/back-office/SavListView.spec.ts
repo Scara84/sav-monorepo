@@ -86,6 +86,19 @@ describe('SavListView (Story 3.3)', () => {
     expect(w.findAll('tbody td')[3]?.text()).toBe('479_26S41_64_2')
   })
 
+  it('affiche chaque circuit avec sa propre facture', async () => {
+    const shared = RESPONSE_1ROW.data[0]
+    mockFetch({ data: [
+      { ...shared, id: 1, invoiceRef: '#FA000735', invoiceSource: 'prestashop' },
+      { ...shared, id: 2, invoiceRef: 'F-2026-735', invoiceSource: 'pennylane' },
+    ], meta: { cursor: null, count: 2, limit: 50 } })
+    const w = await mountView()
+    await flushPromises()
+    const rows = w.findAll('tbody tr')
+    expect(rows[0]?.text()).toMatch(/#FA000735.*Boutique/s)
+    expect(rows[1]?.text()).toMatch(/F-2026-735.*Commande groupée/s)
+  })
+
   it('affiche un tiret si la commande groupe est absente', async () => {
     mockFetch({
       ...RESPONSE_1ROW,

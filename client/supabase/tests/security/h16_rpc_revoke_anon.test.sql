@@ -279,14 +279,15 @@ BEGIN
       RAISE EXCEPTION 'FAIL H16.D (search_path): public.% — search_path absent dans proconfig', v_fn;
     END IF;
 
-    -- Strict pg_temp OU OK pg_catalog acceptés
+    -- Un chemin vide est aussi sûr pour les fonctions aux noms qualifiés.
     IF NOT EXISTS (
       SELECT 1 FROM unnest(v_proconfig) cfg
        WHERE cfg LIKE 'search_path=public%pg_temp%'
           OR cfg LIKE 'search_path=public%pg_catalog%'
+          OR cfg = 'search_path=""'
     ) THEN
       RAISE EXCEPTION
-        'FAIL H16.D (search_path-weak): public.% — search_path présent mais ni pg_temp ni pg_catalog : %',
+        'FAIL H16.D (search_path-weak): public.% — search_path inattendu : %',
         v_fn, v_proconfig;
     END IF;
     v_count := v_count + 1;
@@ -295,7 +296,7 @@ BEGIN
   IF v_count <> 28 THEN
     RAISE EXCEPTION 'FAIL H16.D: % au lieu de 28', v_count;
   END IF;
-  RAISE NOTICE 'OK H16.D : % fonctions ont un search_path figé (pg_temp OR pg_catalog)', v_count;
+  RAISE NOTICE 'OK H16.D : % fonctions ont un search_path figé', v_count;
 END $$;
 
 -- ============================================================

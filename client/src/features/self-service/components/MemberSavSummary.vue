@@ -13,6 +13,16 @@
         · Montant : <strong>{{ formatEur(detail.totalAmountCents) }}</strong>
       </span>
     </p>
+    <div v-if="detail.shopCode && !detail.member" class="mt-4 rounded border p-3">
+      <h2 class="font-semibold">Votre code de réduction boutique</h2>
+      <p class="mt-1">
+        Code initial <strong>{{ detail.shopCode.code }}</strong>, émis pour
+        {{ formatEur(detail.shopCode.amountCents) }} TTC. Après un achat inférieur à ce montant, la boutique envoie le code du solde à votre adresse e-mail.
+      </p>
+    </div>
+    <p v-else-if="detail.shopCodeUnavailable && !detail.member" class="mt-4 text-sm">
+      Le suivi du code boutique est temporairement indisponible. Rechargez la fiche pour réessayer.
+    </p>
   </section>
 </template>
 

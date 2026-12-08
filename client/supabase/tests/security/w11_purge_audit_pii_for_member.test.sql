@@ -18,7 +18,7 @@ BEGIN;
 INSERT INTO members (email, last_name) VALUES
   ('w11-target@example.com', 'W11Target'),
   ('w11-keep@example.com',   'W11Keep')
-ON CONFLICT (email) DO NOTHING;
+ON CONFLICT (email, identity_source) DO NOTHING;
 
 DO $$
 DECLARE

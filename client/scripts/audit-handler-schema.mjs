@@ -160,6 +160,8 @@ const SCHEMA = {
     'updated_at',
     'group_id',
     'invoice_ref',
+    // Migration 20261203120000_capture_invoice_source
+    'invoice_source',
     'invoice_fdp_cents',
     'total_amount_cents',
     'tags',

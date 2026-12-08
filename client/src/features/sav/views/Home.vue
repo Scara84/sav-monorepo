@@ -52,7 +52,7 @@
               Numéro de facture
             </label>
             <p id="invoice-hint" class="lookup-hint">
-              En haut à droite de votre facture, par exemple F-2026-00001.
+              En haut à droite de votre facture, par exemple F-2026-00001, #FA000123 ou #IN000123.
             </p>
             <input
               type="text"
@@ -98,6 +98,7 @@
 
 <script>
 import '../customer-sav.css'
+import { invoiceSource } from '../../../../shared/invoice-reference'
 import { useApiClient } from '../composables/useApiClient.js'
 import { safeMemberRedirect } from '@/shared/utils/member-redirect.js'
 
@@ -162,9 +163,8 @@ export default {
     },
     async submitForm() {
       const invoiceNumber = (this.invoiceNumber || '').trim().toUpperCase()
-      // Story 5.7 — input direct = numéro Pennylane F-YYYY-NNNNN (UX cutover Make).
-      if (!/^F-\d{4}-\d{1,8}$/.test(invoiceNumber)) {
-        this.showError('Le numéro de facture doit avoir le format F-AAAA-NNNNN (année puis 1 à 8 chiffres).')
+      if (!invoiceSource(invoiceNumber)) {
+        this.showError('Saisissez un numéro au format F-AAAA-NNNNN (1 à 8 chiffres après l’année), ou #FA ou #IN suivi de six chiffres.')
         return
       }
       try {
@@ -173,27 +173,19 @@ export default {
           email: this.email,
         })
 
-        console.log('Lookup response:', invoiceData)
-
         this.$router.push({
           name: 'InvoiceDetails',
-          query: {
+          state: {
             invoiceNumber,
             email: this.email,
             webhookResponse: JSON.stringify(invoiceData),
           },
         })
       } catch (error) {
-        console.error('Error details:', error.response || error)
         if (error.response) {
           const status = error.response.status
-          if (status === 404) {
-            this.showError('Référence facture incorrecte.')
-            return
-          }
-          if (status === 400) {
-            const msg = error.response.data?.error?.message || 'Email incorrect.'
-            this.showError(msg)
+          if (status === 404 || status === 400) {
+            this.showError('Facture ou adresse e-mail incorrecte.')
             return
           }
           if (status === 429) {

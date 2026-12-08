@@ -9,10 +9,10 @@
       <details v-if="invoiceNumber" class="mb-5 border-b border-stone-200">
         <summary class="cursor-pointer py-3 font-semibold">Détails de la facture</summary>
         <dl class="grid gap-2 pb-4 sm:grid-cols-2">
-          <div><dt>Client</dt><dd>{{ customerName }}</dd></div>
-          <div><dt>Identifiant client</dt><dd>{{ customerId }}</dd></div>
+          <div v-if="facture.source !== 'prestashop'"><dt>Client</dt><dd>{{ customerName }}</dd></div>
+          <div v-if="facture.source !== 'prestashop'"><dt>Identifiant client</dt><dd>{{ customerId }}</dd></div>
           <div><dt>Adresse e-mail</dt><dd class="break-words">{{ email }}</dd></div>
-          <div><dt>Statut</dt><dd>{{ paidStatus ? 'Payée' : 'Non payée' }}</dd></div>
+          <div v-if="facture.source !== 'prestashop'"><dt>Statut</dt><dd>{{ paidStatus ? 'Payée' : 'Non payée' }}</dd></div>
           <div v-if="specialMention"><dt>Mention spéciale</dt><dd>{{ specialMention }}</dd></div>
         </dl>
       </details>
@@ -81,7 +81,8 @@ export default {
     return this.confirmSavLeave()
   },
   created() {
-    const webhookResponseString = this.$route.query.webhookResponse
+    const lookup = this.$route.query.webhookResponse ? this.$route.query : window.history.state || {}
+    const webhookResponseString = lookup.webhookResponse
 
     if (webhookResponseString) {
       try {
@@ -107,7 +108,7 @@ export default {
         this.paidStatus = invoiceData.paid || false
         this.customerName = invoiceData.customer?.name || 'N/A'
         this.specialMention = invoiceData.special_mention || ''
-        this.email = this.$route.query.email || invoiceData.customer?.emails?.[0] || ''
+        this.email = lookup.email || invoiceData.customer?.emails?.[0] || ''
 
         if (invoiceData && invoiceData.line_items) {
           const excludedLabels = [
@@ -118,24 +119,16 @@ export default {
           ]
           this.invoiceItems = invoiceData.line_items.filter((item) => {
             const label = item?.label || item?.product_name
-            return label && !excludedLabels.some((excluded) => label.includes(excluded))
+            return label && (invoiceData.source === 'prestashop' || !excludedLabels.some((excluded) => label.includes(excluded)))
           })
         } else {
-          console.error('line_items not found in the parsed response:', invoiceData)
           this.invoiceItems = []
           this.parsingError = "Les articles de la facture n'ont pas pu être chargés."
         }
-      } catch (error) {
-        console.error(
-          'Error parsing webhook response:',
-          error,
-          'Raw response:',
-          webhookResponseString
-        )
+      } catch {
         this.parsingError = 'Erreur lors de la récupération des détails de la facture.'
       }
     } else {
-      console.warn('No webhook response found in query parameters.')
       this.parsingError = 'Aucune donnée de facture reçue.'
     }
 
@@ -143,7 +136,7 @@ export default {
     // (`F-YYYY-NNNNN`). On garde `transformedReference` pour compat des
     // descendants qui le consomment encore (refacto progressif).
     this.transformedReference =
-      this.$route.query.invoiceNumber || this.$route.query.transformedReference || ''
+      lookup.invoiceNumber || lookup.transformedReference || ''
   },
 }
 </script>
