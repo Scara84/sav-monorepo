@@ -1638,66 +1638,80 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             <dt>Lignes validées HT</dt>
             <dd>{{ sav.totalAmountCents == null ? 'Indisponible' : formatEur(sav.totalAmountCents) }}</dd>
           </div>
-          <div v-if="isShopInvoice">
-            <dt>Compensation boutique</dt>
-            <dd v-if="sav.compensation?.status === 'unavailable'">Suivi de la compensation indisponible</dd>
-            <template v-else-if="sav.compensation">
-              <dd>{{ sav.compensation.mode === 'shop_code' ? 'Code de réduction' : 'Remboursement Stripe' }} · {{ formatEur(sav.compensation.amountCents) }} TTC</dd>
-              <dd>{{ compensationLabels[sav.compensation.status] }}</dd>
-              <dd v-if="sav.compensation.externalReference">
-                Référence {{ sav.compensation.externalReference }}
-                <a
-                  v-if="sav.compensation.mode === 'shop_code' && sav.compensation.status === 'confirmed'"
-                  :href="`/api/sav/${sav.id}/shop-code/pdf`"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >Ouvrir le PDF du bon</a>
-                <span v-if="voucherEmailLabel" class="voucher-email-status">{{ voucherEmailLabel }}</span>
-              </dd>
-            </template>
-            <template v-else>
-              <dd v-if="!canIssueShopCode">Code de réduction indisponible</dd>
-              <dd v-if="!canRefund">Remboursement indisponible</dd>
-            </template>
-            <dd v-if="sav.refundOrderEmailKnown === false && sav.status === 'in_progress' && !sav.compensation">
-              L’adresse de la commande est inconnue. Vérifiez le dossier avant tout remboursement dans Stripe.
-            </dd>
-            <dd v-if="exceedsInvoiceLimit && sav.status === 'in_progress' && !knownRefund">
-              Le montant arbitré dépasse le total facturé des lignes ({{ formatEur(invoiceLimitCents) }} TTC).
-              Revoyez l’arbitrage avant d’effectuer le remboursement dans Stripe.
-            </dd>
-            <dd v-if="manualDelivery">
-              {{ manualDelivery === 'sent' ? 'Justificatif PDF envoyé à l’adresse de la commande.' :
-                manualDelivery === 'pending' ? 'Justificatif PDF en attente d’envoi.' : 'Envoi du justificatif PDF en échec ou indisponible.' }}
-              <button v-if="waitingForDelivery" type="button" class="workflow-btn" @click="refresh()">Actualiser l’envoi</button>
-            </dd>
-            <dd v-if="canRefund">
-              <template v-if="!knownRefund">
-                <p>Facture {{ sav.invoiceRef }} · dossier {{ sav.reference }}</p>
-                <p>{{ sav.manualRefundTestMode === false ? 'Mode réel · Le client recevra un justificatif de remboursement.' : 'Mode test · Le justificatif envoyé au client indiquera une simulation.' }}</p>
-                <p>Montant du remboursement effectué dans Stripe : {{ formatEur(refundAmountCents) }} TTC</p>
-                <label>Référence du remboursement Stripe
-                  <input v-model.trim="refundReference" maxlength="255" placeholder="re_…" autocomplete="off">
-                </label>
-                <label><input v-model="refundAttested" type="checkbox" data-testid="refund-attested"> J’atteste que ce montant a été remboursé avec succès dans Stripe pour cette commande.</label>
-              </template>
-              <button type="button" class="workflow-btn" :disabled="submittingCompensation || (!knownRefund && !validAttestation)" @click="submitCompensation('stripe_refund')">
-                {{ knownRefund ? 'Actualiser le remboursement' : 'Confirmer le remboursement' }}
-              </button>
-            </dd>
-            <dd v-if="canIssueShopCode">
-              <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('shop_code')">
-                {{ sav.compensation?.status === 'reserved' ? 'Reprendre l’émission du code' : 'Émettre un code boutique' }}
-              </button>
-            </dd>
-          </div>
-          <div v-else>
+          <div v-if="!isShopInvoice">
             <dt>Avoir</dt>
             <dd v-if="creditNoteDegraded">Information indisponible</dd>
             <dd v-else-if="creditNote"><a href="#credit-note-title">{{ creditNote.numberFormatted }} · {{ formatEur(creditNote.totalTtcCents) }} TTC</a></dd>
             <dd v-else>Aucun avoir émis</dd>
           </div>
         </dl>
+        <section v-if="isShopInvoice" class="compensation-card" aria-labelledby="compensation-heading">
+          <header class="compensation-heading">
+            <h2 id="compensation-heading">Compensation boutique</h2>
+            <span v-if="sav.compensation && sav.compensation.status !== 'unavailable'"
+              class="compensation-state" :data-state="sav.compensation.status">
+              {{ compensationLabels[sav.compensation.status] }}
+            </span>
+          </header>
+          <p v-if="sav.compensation?.status === 'unavailable'">Suivi de la compensation indisponible</p>
+          <template v-else-if="sav.compensation">
+            <div class="compensation-summary">
+              <dl class="compensation-values">
+                <div>
+                  <dt>{{ sav.compensation.mode === 'shop_code' ? 'Code de réduction' : 'Remboursement Stripe' }}</dt>
+                  <dd class="compensation-amount">{{ formatEur(sav.compensation.amountCents) }} <small>TTC</small></dd>
+                </div>
+                <div v-if="sav.compensation.externalReference">
+                  <dt>Référence</dt>
+                  <dd class="compensation-reference">{{ sav.compensation.externalReference }}</dd>
+                </div>
+              </dl>
+              <a v-if="sav.compensation.mode === 'shop_code' && sav.compensation.status === 'confirmed' && sav.compensation.externalReference"
+                class="workflow-btn workflow-btn--primary compensation-pdf"
+                :href="`/api/sav/${sav.id}/shop-code/pdf`" target="_blank" rel="noopener noreferrer">
+                Ouvrir le PDF du bon
+              </a>
+            </div>
+            <p v-if="voucherEmailLabel && sav.compensation.externalReference" class="compensation-email">
+              {{ voucherEmailLabel }}
+            </p>
+          </template>
+          <template v-else>
+            <div v-if="!canIssueShopCode">Code de réduction indisponible</div>
+            <div v-if="!canRefund">Remboursement indisponible</div>
+          </template>
+          <div v-if="sav.refundOrderEmailKnown === false && sav.status === 'in_progress' && !sav.compensation">
+            L’adresse de la commande est inconnue. Vérifiez le dossier avant tout remboursement dans Stripe.
+          </div>
+          <div v-if="exceedsInvoiceLimit && sav.status === 'in_progress' && !knownRefund">
+            Le montant arbitré dépasse le total facturé des lignes ({{ formatEur(invoiceLimitCents) }} TTC).
+            Revoyez l’arbitrage avant d’effectuer le remboursement dans Stripe.
+          </div>
+          <div v-if="manualDelivery">
+            {{ manualDelivery === 'sent' ? 'Justificatif PDF envoyé à l’adresse de la commande.' :
+              manualDelivery === 'pending' ? 'Justificatif PDF en attente d’envoi.' : 'Envoi du justificatif PDF en échec ou indisponible.' }}
+            <button v-if="waitingForDelivery" type="button" class="workflow-btn" @click="refresh()">Actualiser l’envoi</button>
+          </div>
+          <div v-if="canRefund">
+            <template v-if="!knownRefund">
+              <p>Facture {{ sav.invoiceRef }} · dossier {{ sav.reference }}</p>
+              <p>{{ sav.manualRefundTestMode === false ? 'Mode réel · Le client recevra un justificatif de remboursement.' : 'Mode test · Le justificatif envoyé au client indiquera une simulation.' }}</p>
+              <p>Montant du remboursement effectué dans Stripe : {{ formatEur(refundAmountCents) }} TTC</p>
+              <label>Référence du remboursement Stripe
+                <input v-model.trim="refundReference" maxlength="255" placeholder="re_…" autocomplete="off">
+              </label>
+              <label><input v-model="refundAttested" type="checkbox" data-testid="refund-attested"> J’atteste que ce montant a été remboursé avec succès dans Stripe pour cette commande.</label>
+            </template>
+            <button type="button" class="workflow-btn" :disabled="submittingCompensation || (!knownRefund && !validAttestation)" @click="submitCompensation('stripe_refund')">
+              {{ knownRefund ? 'Actualiser le remboursement' : 'Confirmer le remboursement' }}
+            </button>
+          </div>
+          <div v-if="canIssueShopCode">
+            <button type="button" class="workflow-btn" :disabled="submittingCompensation" @click="submitCompensation('shop_code')">
+              {{ sav.compensation?.status === 'reserved' ? 'Reprendre l’émission du code' : 'Émettre un code boutique' }}
+            </button>
+          </div>
+        </section>
         <!-- Story 3.7b — SavTagsBar avec gestion optimistic -->
         <div class="tags-row">
           <SavTagsBar
@@ -2550,11 +2564,44 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
 </template>
 
 <style scoped>
-.voucher-email-status {
-  display: block;
-  margin-top: 0.25rem;
+.compensation-card {
+  display: grid;
+  gap: 1rem;
+  margin-block: 1rem;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  border: 1px solid #e8d8c6;
+  border-radius: 0.75rem;
+  background: #fffbf6;
 }
-
+.compensation-card p, .compensation-card dl, .compensation-card dd { margin: 0; }
+.compensation-heading, .compensation-summary, .compensation-values {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+.compensation-heading h2 { margin: 0; font-size: 1.125rem; font-weight: 700; }
+.compensation-state {
+  padding: 0.2rem 0.6rem;
+  border-radius: 1rem;
+  background: #efe8df;
+  color: #594733;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.compensation-state[data-state="confirmed"] { background: #e2f2e5; color: #225632; }
+.compensation-summary { justify-content: space-between; gap: 1rem; }
+.compensation-values { gap: 1rem 2rem; }
+.compensation-values dt { color: #665748; font-size: 0.875rem; }
+.compensation-amount { font-size: 1.5rem; font-weight: 700; }
+.compensation-amount small { font-size: 0.75rem; font-weight: 500; }
+.compensation-reference { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.compensation-pdf { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: none; }
+.compensation-pdf:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.compensation-email { border-top: 1px solid #e8d8c6; padding-top: 0.75rem; font-size: 0.875rem; }
+@media (max-width: 600px) {
+  .compensation-pdf { width: 100%; justify-content: center; }
+}
 .sav-detail-view {
   padding: 1rem;
   max-width: 1200px;
