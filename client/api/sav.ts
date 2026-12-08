@@ -13,6 +13,7 @@ import {
   savDuplicateHandler,
 } from './_lib/sav/productivity-handlers'
 import { stripeRefundHandler } from './_lib/shop-compensation/refund-handler'
+import { voucherPdfHandler } from './_lib/shop-compensation/voucher-pdf-handler'
 import { shopCodeHandler } from './_lib/shop-compensation/code-handler'
 import { emitCreditNoteHandler } from './_lib/credit-notes/emit-handler'
 import { fileThumbnailHandler } from './_lib/sav/file-thumbnail-handler'
@@ -131,6 +132,7 @@ const ALLOWED_OPS = new Set([
   'duplicate',
   'credit-notes',
   'shop-code',
+  'shop-voucher-pdf',
   'stripe-refund',
   'file-thumbnail',
   'file-download',
@@ -261,13 +263,13 @@ const dispatch: ApiHandler = async (req, res) => {
     return
   }
 
-  if (op === 'detail') {
+  if (op === 'detail' || op === 'shop-voucher-pdf') {
     if (method !== 'GET') {
       res.setHeader('Allow', 'GET')
       sendError(res, 'METHOD_NOT_ALLOWED', 'Méthode non supportée', requestId)
       return
     }
-    return savDetailHandler(savId)(req, res)
+    return op === 'detail' ? savDetailHandler(savId)(req, res) : voucherPdfHandler(savId)(req, res)
   }
 
   if (op === 'status') {

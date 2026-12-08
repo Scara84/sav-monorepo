@@ -1,4 +1,4 @@
-import { shopVoucherCodePattern } from '../shop-compensation/connector'
+import { voucherDocument } from '../shop-compensation/voucher-document'
 import { z } from 'zod'
 import { renderShopVoucherPdf } from '../pdf/shop-voucher'
 import { renderShopRefundPdf } from '../pdf/shop-refund'
@@ -73,13 +73,9 @@ interface OutboxRow {
 // `emails/transactional/kinds.ts` pour éviter la dérive entre callsites.
 // Re-export local préservé pour __testables et anti-régression tests.
 
-const voucherSnapshot = z.object({
+const voucherSnapshot = voucherDocument.extend({
   savId: z.number().int().positive(),
   memberId: z.number().int().positive(),
-  code: z.string().regex(shopVoucherCodePattern),
-  beneficiaryEmail: z.string().email(),
-  totalAmountCents: z.number().int().positive().safe(),
-  savReference: z.string().min(1),
 })
 
 const cents = z.number().int().safe().nonnegative()

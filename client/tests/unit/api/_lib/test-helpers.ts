@@ -42,7 +42,7 @@ export function mockRes(): MockResponse {
       }
       return res
     },
-    end(chunk?: string) {
+    end(chunk?: string | Buffer) {
       if (chunk !== undefined) {
         res.chunks.push(Buffer.from(chunk))
       }
