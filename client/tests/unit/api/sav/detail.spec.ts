@@ -6,6 +6,9 @@ import { mockReq, mockRes } from '../_lib/test-helpers'
 const SECRET = 'test-secret-at-least-32-bytes-longxxx'
 
 const db = vi.hoisted(() => ({
+  findOwner: vi.fn(),
+  repair: vi.fn(),
+  readCurrent: vi.fn(),
   savRow: null as Record<string, unknown> | null,
   comments: [] as Array<Record<string, unknown>>,
   audit: [] as Array<Record<string, unknown>>,
@@ -30,9 +33,26 @@ function resetDb(): void {
   db.supplierClaims = []
 }
 
+vi.mock('../../../../api/_lib/clients/prestashop', () => ({ findShopInvoiceOwner: db.findOwner }))
+
 vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
   const client = {
     from: (table: string) => {
+      if (table === 'members') {
+        return {
+          select: () => ({ match: () => ({ maybeSingle: db.readCurrent }) }),
+          update: (names: object) => {
+            const filters: Record<string, unknown> = {}
+            const query = {
+              match(values: object) { Object.assign(filters, values); return query },
+              eq(key: string, value: string) { filters[key] = value; return query },
+              is(key: string, value: null) { filters[key] = value; return query },
+              select: () => ({ maybeSingle: () => db.repair(names, filters) }),
+            }
+            return query
+          },
+        }
+      }
       if (table === 'sav') {
         return {
           select: () => ({
@@ -192,6 +212,70 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     const res = mockRes()
     await handler(req(['99999']), res)
     expect(res.statusCode).toBe(404)
+  })
+
+  const oldMember = { id: 8, identity_source: 'prestashop', first_name: null, last_name: '(Inconnu)', email: 'shop@example.test' }
+  const oldSav = { id: 1, invoice_ref: '#IN000735', invoice_source: 'prestashop', member: oldMember }
+
+  it('renvoie le nom persisté avec les protections contre un changement concurrent', async () => {
+    db.savRow = { ...oldSav, member: { ...oldMember } }
+    db.findOwner.mockResolvedValue({ firstName: 'Camille', lastName: 'Recette' })
+    db.repair.mockResolvedValue({ data: { first_name: 'Camille', last_name: 'Recette' }, error: null })
+    const res = mockRes()
+    await handler(req('1'), res)
+    expect(db.findOwner).toHaveBeenCalledWith('#IN000735', oldMember.email)
+    expect(db.repair).toHaveBeenCalledWith({ first_name: 'Camille', last_name: 'Recette' },
+      { id: 8, email: oldMember.email, identity_source: 'prestashop', first_name: null, last_name: '(Inconnu)' })
+    expect(res.jsonBody).toMatchObject({ data: { sav: { member: { firstName: 'Camille', lastName: 'Recette' } } } })
+  })
+
+  it.each(['indisponible', 'non vérifié'])('sert le dossier si le nom reste %s', async reason => {
+    db.savRow = { ...oldSav, member: { ...oldMember } }
+    if (reason === 'indisponible') db.findOwner.mockRejectedValue(new Error('fixture'))
+    db.repair.mockResolvedValue({ data: null, error: null })
+    const res = mockRes()
+    await handler(req('1'), res)
+    expect(res.statusCode).toBe(200)
+    expect(res.jsonBody).toMatchObject({ data: { sav: { member: { lastName: '(Inconnu)' } } } })
+    expect(db.repair).not.toHaveBeenCalled()
+  })
+
+  it('répare le nom seul quand un autre traitement vient de renseigner le prénom', async () => {
+    db.savRow = { ...oldSav, member: { ...oldMember } }
+    db.findOwner.mockResolvedValue({ firstName: 'Camille', lastName: 'Recette' })
+    db.repair.mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: { first_name: 'Jean', last_name: 'Recette' }, error: null })
+    const res = mockRes()
+    await handler(req('1'), res)
+    const guard = { id: 8, email: oldMember.email, identity_source: 'prestashop', last_name: '(Inconnu)' }
+    expect(db.repair.mock.calls).toEqual([
+      [{ first_name: 'Camille', last_name: 'Recette' }, { ...guard, first_name: null }],
+      [{ last_name: 'Recette' }, guard],
+    ])
+    expect(res.jsonBody).toMatchObject({ data: { sav: { member: { firstName: 'Jean', lastName: 'Recette' } } } })
+  })
+
+  it('affiche le nom retenu par une écriture concurrente', async () => {
+    db.savRow = { ...oldSav, member: { ...oldMember } }
+    db.findOwner.mockResolvedValue({ lastName: 'Recette' })
+    db.repair.mockResolvedValue({ data: null, error: null })
+    db.readCurrent.mockResolvedValue({ data: { first_name: 'Jean', last_name: 'Connu' }, error: null })
+    const res = mockRes()
+    await handler(req('1'), res)
+    expect(res.jsonBody).toMatchObject({ data: { sav: { member: { firstName: 'Jean', lastName: 'Connu' } } } })
+  })
+
+  it.each([
+    { ...oldSav, invoice_source: 'pennylane' },
+    { ...oldSav, member: { ...oldMember, last_name: 'Connu' } },
+    { ...oldSav, member: { ...oldMember, identity_source: 'pennylane' } },
+  ])('préserve les autres fiches', async row => {
+    db.savRow = row
+    const res = mockRes()
+    await handler(req('1'), res)
+    expect(res.statusCode).toBe(200)
+    expect(db.findOwner).not.toHaveBeenCalled()
+    expect(db.repair).not.toHaveBeenCalled()
   })
 
   it('TS-05: 200 avec sav + comments + auditTrail projetés', async () => {

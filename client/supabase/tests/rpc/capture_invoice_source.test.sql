@@ -56,6 +56,14 @@ BEGIN
       WHERE r.id = grouped_sav AND r.invoice_source = 'pennylane' AND r.invoice_ref = 'F-2026-735'
       AND l.invoice_line_id = 'pl-19' AND l.product_name_snapshot = 'Poires'
       AND l.qty_requested = 1 AND l.qty_invoiced = 3);
+    shop := jsonb_set(shop, '{customer}', jsonb_build_object('email', test_email,
+      'firstName', 'Camille', 'lastName', 'Recette'));
+    PERFORM capture_sav_from_webhook(shop);
+    PERFORM capture_sav_from_webhook(jsonb_set(shop, '{customer,lastName}', '"Autre"'));
+    ASSERT EXISTS (SELECT FROM search_sav_list(p_q => test_email)
+      WHERE id = shop_sav AND member_first_name = 'Camille' AND member_last_name = 'Recette');
+    ASSERT EXISTS (SELECT FROM members WHERE email = test_email AND identity_source = 'pennylane'
+      AND last_name = 'Ancien');
   END LOOP;
   BEGIN
     PERFORM capture_sav_from_webhook(jsonb_set(shop, '{invoice,ref}', '" #fa000735 "'));
