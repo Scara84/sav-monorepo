@@ -81,6 +81,10 @@ export interface SavDetailSav {
     status: 'reserved' | 'pending' | 'needs_action' | 'confirmed' | 'refused' | 'failed'
     refundBlocksClosure?: boolean
     manualRefund?: boolean
+    voucherEmail?: {
+      status: 'sent' | 'pending' | 'failed' | 'cancelled' | 'not_queued' | 'unavailable'
+      sentAt: string | null
+    }
     deliveryStatus?: string
     refundDocumentReady?: boolean
     externalReference: string | null
