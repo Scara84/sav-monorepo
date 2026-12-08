@@ -80,6 +80,20 @@ interface DetailRow extends Record<string, unknown> {
   member: DetailMember | null
 }
 
+async function readVoucherEmail(admin: ReturnType<typeof supabaseAdmin>, savId: number) {
+  try {
+    const { data, error } = await admin.from('email_outbox')
+      .select('status, sent_at')
+      .match({ sav_id: savId, kind: 'sav_shop_voucher' })
+      .maybeSingle()
+    if (error) throw error
+    return { status: data?.status ?? 'not_queued', sentAt: data?.sent_at ?? null }
+  } catch {
+    logger.warn('sav.detail.voucher_email_unavailable', { savId })
+    return { status: 'unavailable', sentAt: null }
+  }
+}
+
 async function repairShopMemberName(admin: ReturnType<typeof supabaseAdmin>, ref: string, member: DetailMember) {
   const owner = await findShopInvoiceOwner(ref, member.email)
   if (!owner?.lastName) return null
@@ -434,6 +448,9 @@ function buildCoreHandler(savId: number): ApiHandler {
             amountCents: data.amount_cents,
             status: data.status,
             externalReference: data.mode === 'shop_code' && row.member?.anonymized_at ? null : data.external_reference,
+            ...(data.mode === 'shop_code' && data.status === 'confirmed' && data.external_reference && !row.member?.anonymized_at && {
+              voucherEmail: await readVoucherEmail(admin, savId),
+            }),
             ...(data.refund_blocks_closure === true && { refundBlocksClosure: true }),
             ...(data.mode === 'stripe_refund' && {
               manualRefund: data.manual_test_mode != null,

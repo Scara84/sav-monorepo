@@ -61,6 +61,7 @@ function makeSavPayload(
       status: string
       amountCents: number
       externalReference: string | null
+      voucherEmail?: { status: string, sentAt: string | null }
       refundDocumentReady?: boolean
       refundBlocksClosure?: boolean
     }
@@ -222,6 +223,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
         qtyRequested: 1, unitRequested: 'kg', qtyInvoiced: 1, unitInvoiced: 'kg',
         unitPriceTtcCents: 200, vatRateBpSnapshot: 550, creditCoefficient: 1 }],
       compensation: { refundDocumentReady: kind === 'remboursement confirmé', mode: kind === 'remboursement confirmé' ? 'stripe_refund' : 'shop_code', status: kind === 'avoir historique' ? 'refused' : 'confirmed',
+        voucherEmail: { status: 'sent', sentAt: '2026-12-08T11:25:22Z' },
         amountCents: 200, externalReference: kind === 'code confirmé' ? 'SAV-1234567890ABCDEF12345678' : kind === 'remboursement confirmé' ? 're_fixture' : null },
       creditNote: kind !== 'avoir historique' ? null : { id: 9, number: 1, numberFormatted: 'AV-2026-00001', bonType: 'AVOIR',
         issuedAt: '2026-04-01T10:00:00.000Z', totalTtcCents: 200, pdfWebUrl: '/test/avoir.pdf' },
@@ -241,6 +243,7 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     await flushPromises()
     const pdf = wrapper.find('a[href="/api/sav/1/shop-code/pdf"]')
     expect(pdf.exists()).toBe(kind === 'code confirmé')
+    expect(wrapper.text().includes('E-mail envoyé au client le 08/12/2026 12:25 (heure de Paris).')).toBe(kind === 'code confirmé')
     if (kind === 'code confirmé') {
       expect(pdf.text()).toBe('Ouvrir le PDF du bon')
       expect(pdf.attributes('target')).toBe('_blank')

@@ -717,6 +717,19 @@ const showReceiveButton = computed<boolean>(() => sav.value?.status === 'draft')
 const showStartButton = computed(() => allowsTransition('in_progress'))
 const failedRefundBlocksClosure = computed(() => isShopInvoice.value && sav.value?.status === 'validated'
   && sav.value.compensation?.status !== 'unavailable' && sav.value.compensation?.refundBlocksClosure === true)
+const voucherEmailLabel = computed(() => {
+  const compensation = sav.value?.compensation
+  if (!compensation || compensation.status !== 'confirmed' || compensation.mode !== 'shop_code') return ''
+  const email = compensation.voucherEmail
+  switch (email?.status) {
+    case 'sent': return email.sentAt ? `E-mail envoyé au client le ${formatDateTime(email.sentAt)} (heure de Paris).` : 'E-mail envoyé au client.'
+    case 'pending': return 'E-mail en attente d’envoi.'
+    case 'not_queued': return 'Aucun envoi enregistré.'
+    case 'failed': return 'Échec de l’envoi de l’e-mail.'
+    case 'cancelled': return 'Envoi de l’e-mail annulé.'
+    default: return 'Suivi d’envoi de l’e-mail indisponible.'
+  }
+})
 const manualDelivery = computed(() => {
   const operation = sav.value?.compensation
   return operation?.status === 'confirmed' && operation.manualRefund ? operation.deliveryStatus ?? 'unavailable' : null
@@ -1639,6 +1652,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                   target="_blank"
                   rel="noopener noreferrer"
                 >Ouvrir le PDF du bon</a>
+                <span v-if="voucherEmailLabel" class="voucher-email-status">{{ voucherEmailLabel }}</span>
               </dd>
             </template>
             <template v-else>
@@ -2536,6 +2550,11 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
 </template>
 
 <style scoped>
+.voucher-email-status {
+  display: block;
+  margin-top: 0.25rem;
+}
+
 .sav-detail-view {
   padding: 1rem;
   max-width: 1200px;
