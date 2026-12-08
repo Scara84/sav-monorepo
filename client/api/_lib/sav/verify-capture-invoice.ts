@@ -39,7 +39,11 @@ export async function verifyCaptureInvoice(
     })
   }
   return {
-    customer: { email: bill.customer.emails[0]! },
+    customer: {
+      email: bill.customer.emails[0]!,
+      firstName: bill.customer.firstName,
+      lastName: bill.customer.lastName,
+    },
     invoice: { ref: bill.invoice_number, source },
     items,
     files: payload.files,

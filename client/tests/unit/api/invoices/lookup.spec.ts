@@ -130,6 +130,33 @@ describe('routage et confidentialité', () => {
     return get
   }
 
+  it('réserve le prénom et le nom du propriétaire vérifié aux lectures internes', async () => {
+    const get = await setupRealShop()
+    const rows = {
+      order_invoices: [{ id: 7, id_order: 19, number: 42 }],
+      orders: [{ id: 19, id_customer: 5 }],
+      customers: [{ id: 5, email: 'user@example.com', firstname: ' Camille ', lastname: ' Recette ' }],
+      order_details: [{ id: 4, id_order_invoice: 7, id_order: 19, product_quantity: 1, product_name: 'Poire' }],
+    }
+    const fields: string[] = []
+    get.mockImplementation((url: URL) => {
+      const resource = url.pathname.split('/').pop() as keyof typeof rows
+      if (resource === 'customers') fields.push(url.searchParams.get('display')!)
+      return Promise.resolve(new Response(JSON.stringify({ [resource]: rows[resource] })))
+    })
+    const result = await search('#FA000042')
+    expect(result.statusCode).toBe(200)
+    expect(result.jsonBody).toMatchObject({ invoice: { customer: { emails: ['user@example.com'] } } })
+    expect(JSON.stringify(result.jsonBody)).not.toContain('Recette')
+    const actual = await vi.importActual<typeof import('../../../../api/_lib/clients/prestashop')>(
+      '../../../../api/_lib/clients/prestashop'
+    )
+    expect((await actual.findShopInvoice('#FA000042', 'user@example.com', 'capture'))?.customer)
+      .toEqual({ emails: ['user@example.com'], firstName: 'Camille', lastName: 'Recette' })
+    expect(await actual.findShopInvoiceOwner('#FA000042', 'other@example.com')).toBeUndefined()
+    expect(fields).toEqual(['[id,email]', '[id,email,firstname,lastname]', '[id,email,firstname,lastname]'])
+  })
+
   it('refuse la collection JSON vide de la boutique sans repli', async () => {
     const get = await setupRealShop()
     get.mockResolvedValue(new Response('[]'))

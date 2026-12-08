@@ -6,6 +6,10 @@ const id = z.coerce.number().int().positive().safe()
 const invoice = z.object({ id, number: id, id_order: id })
 const order = z.object({ id, id_customer: id })
 const customer = z.object({ id, email: z.string().email() })
+const customerWithName = customer.extend({
+  firstname: z.string().nullish(),
+  lastname: z.string().nullish(),
+})
 // Le webservice fournit les décimales sous forme de chaînes. Une valeur vide reste inconnue.
 const price = z
   .union([z.number().nonnegative(), z.string().regex(/^\d+(?:\.\d+)?$/)])
@@ -89,27 +93,49 @@ export function createShopReader(
   }
 }
 
-export async function readShopInvoice(
+async function readInvoiceOwner(
   read: ReturnType<typeof createShopReader>,
   reference: string,
-  email: string
+  email: string,
+  includeName: boolean,
+  signal: AbortSignal
 ) {
   const number = shopInvoiceNumber(reference)
   if (number === null || !z.string().email().safeParse(email.trim()).success) return null
-  const signal = AbortSignal.timeout(7000)
   const invoices = await read('order_invoices', invoice, { number }, signal)
   if (invoices.length !== 1 || invoices[0]!.number !== number) return null
   const bill = invoices[0]!
   const orders = await read('orders', order, { id: bill.id_order }, signal)
   if (orders.length !== 1 || orders[0]!.id !== bill.id_order) return null
   const buyer = orders[0]!.id_customer
-  const customers = await read('customers', customer, { id: buyer }, signal)
+  const customers: z.infer<typeof customerWithName>[] = includeName
+    ? await read('customers', customerWithName, { id: buyer }, signal)
+    : await read('customers', customer, { id: buyer }, signal)
   if (
     customers.length !== 1 ||
     customers[0]!.id !== buyer ||
     customers[0]!.email.toLowerCase() !== email.trim().toLowerCase()
   )
     return null
+  const owner = customers[0]!
+  const lastName = owner.lastname?.trim()
+  const firstName = owner.firstname?.trim()
+  const name: { firstName?: string; lastName?: string } = includeName && lastName && lastName !== '(Inconnu)'
+    ? { lastName, ...(firstName && { firstName }) }
+    : {}
+  return { bill, customer: { emails: [owner.email], ...name } }
+}
+
+export async function readShopInvoice(
+  read: ReturnType<typeof createShopReader>,
+  reference: string,
+  email: string,
+  purpose: 'lookup' | 'capture' = 'lookup'
+) {
+  const signal = AbortSignal.timeout(7000)
+  const owner = await readInvoiceOwner(read, reference, email, purpose === 'capture', signal)
+  if (!owner) return null
+  const { bill } = owner
   const lines = await read(
     'order_details',
     detail,
@@ -151,7 +177,7 @@ export async function readShopInvoice(
   }
   return {
     invoice_number: reference,
-    customer: { emails: [customers[0]!.email] },
+    customer: owner.customer,
     line_items: lines.map((line) => ({
       id: String(line.id),
       code: line.product_reference?.trim() || '',
@@ -168,15 +194,23 @@ export async function readShopInvoice(
   }
 }
 
-export async function findShopInvoice(reference: string, email: string, purpose: 'lookup' | 'capture' = 'lookup') {
+function configuredReader() {
   const local = ['development', 'test'].includes(process.env.NODE_ENV || '')
-  const read = createShopReader(
+  return createShopReader(
     process.env.PRESTASHOP_API_URL || '',
     process.env.PRESTASHOP_API_KEY || '',
     local
   )
+}
+
+export async function findShopInvoiceOwner(reference: string, email: string) {
+  const owner = await readInvoiceOwner(configuredReader(), reference, email, true, AbortSignal.timeout(7000))
+  return owner?.customer
+}
+
+export async function findShopInvoice(reference: string, email: string, purpose: 'lookup' | 'capture' = 'lookup') {
   try {
-    return await readShopInvoice(read, reference, email)
+    return await readShopInvoice(configuredReader(), reference, email, purpose)
   } catch (error) {
     if (purpose === 'lookup' && error instanceof ShopIdentityReadError) return null
     throw error

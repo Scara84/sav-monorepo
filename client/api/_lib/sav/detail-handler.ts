@@ -4,6 +4,7 @@ import { sendError } from '../errors'
 import { manualRefundTestMode, stripeRefundAvailable } from '../shop-compensation/refund-handler'
 import { shopCodeConnector } from '../shop-compensation/connector'
 import { logger } from '../logger'
+import { findShopInvoiceOwner } from '../clients/prestashop'
 import { supabaseAdmin } from '../clients/supabase-admin'
 import {
   resolveDefaultVatRateBp,
@@ -35,7 +36,7 @@ const SAV_SELECT = `
   total_amount_cents, tags, assigned_to,
   received_at, taken_at, validated_at, closed_at, cancelled_at, created_at, updated_at,
   metadata,
-  member:members!inner ( id, first_name, last_name, email, is_group_manager, group_id ),
+  member:members!inner ( id, first_name, last_name, email, identity_source, is_group_manager, group_id ),
   group:groups ( id, name ),
   assignee:operators!sav_assigned_to_fkey ( id, display_name, email ),
   lines:sav_lines ( id, product_id, product_code_snapshot, product_name_snapshot,
@@ -63,6 +64,46 @@ const AUDIT_SELECT = `
   actor_operator:operators ( display_name ),
   actor_member:members ( first_name, last_name )
 `.trim()
+
+interface DetailMember {
+  id: number
+  identity_source: string
+  email: string
+  first_name: string | null
+  last_name: string
+}
+
+interface DetailRow extends Record<string, unknown> {
+  invoice_source: string | null
+  invoice_ref: string
+  member: DetailMember | null
+}
+
+async function repairShopMemberName(admin: ReturnType<typeof supabaseAdmin>, ref: string, member: DetailMember) {
+  const owner = await findShopInvoiceOwner(ref, member.email)
+  if (!owner?.lastName) return null
+  const names = {
+    last_name: owner.lastName,
+    ...(member.first_name === null && owner.firstName && { first_name: owner.firstName }),
+  }
+  const identity = { id: member.id, email: member.email, identity_source: 'prestashop' }
+  let update = admin.from('members').update(names).match(identity).eq('last_name', '(Inconnu)')
+  if (names.first_name) update = update.is('first_name', null)
+  const updated = await update.select('first_name,last_name').maybeSingle()
+  if (updated.error) throw updated.error
+  if (updated.data) return updated.data
+  if (names.first_name) {
+    // Un prénom saisi entre-temps doit rester prioritaire.
+    const surname = await admin.from('members').update({ last_name: owner.lastName })
+      .match(identity).eq('last_name', '(Inconnu)').select('first_name,last_name').maybeSingle()
+    if (surname.error) throw surname.error
+    if (surname.data) return surname.data
+  }
+  // Une écriture concurrente peut avoir renseigné un nom différent.
+  const current = await admin.from('members').select('first_name,last_name').match(identity).maybeSingle()
+  if (current.error) throw current.error
+  return current.data
+}
 
 interface CommentRow {
   id: number
@@ -362,7 +403,17 @@ function buildCoreHandler(savId: number): ApiHandler {
         })
       }
 
-      const sav = projectSav(savResult.value.data as unknown as Record<string, unknown>)
+      const row = savResult.value.data as unknown as DetailRow
+      if (row.invoice_source === 'prestashop' && row.member?.identity_source === 'prestashop'
+          && row.member.last_name === '(Inconnu)') {
+        try {
+          const names = await repairShopMemberName(admin, row.invoice_ref, row.member)
+          if (names) Object.assign(row.member, names)
+        } catch {
+          logger.warn('sav.detail.shop_member_name_unavailable', { requestId, savId })
+        }
+      }
+      const sav = projectSav(row)
       if (sav.invoiceSource === 'prestashop') {
         sav.shopCodeAvailable = Boolean(shopCodeConnector())
         sav.manualRefundTestMode = manualRefundTestMode()

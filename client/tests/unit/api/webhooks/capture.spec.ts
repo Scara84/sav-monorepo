@@ -117,7 +117,7 @@ import { findShopInvoice } from '../../../../api/_lib/clients/prestashop'
 
 const bill = {
   invoice_number: '#FA000735',
-  customer: { emails: ['shop@example.com'] },
+  customer: { emails: ['shop@example.com'], firstName: 'Camille', lastName: 'Recette' },
   line_items: [
     { id: '18', code: 'A101', label: 'Avocat', quantity: 3, vatRateBp: 550, unit_price_tax_incl: 19.9, total_price_tax_incl: 59.7 },
     { id: '23', code: 'A101', label: 'Avocat mûr', quantity: 2, unit_price_tax_incl: 0, total_price_tax_incl: 0 },
@@ -129,7 +129,7 @@ async function submitShop(ref: string, ids: string[], source?: string) {
   await handler(mockReq({
     method: 'POST', headers: { 'x-capture-token': makeToken() },
     body: {
-      customer: { email: 'shop@example.com', pennylaneCustomerId: '37', externalCustomerId: '37' },
+      customer: { email: 'shop@example.com', firstName: 'Faux', lastName: 'Client', pennylaneCustomerId: '37', externalCustomerId: '37' },
       invoice: { ref, source, specialMention: 'groupe' },
       items: ids.map(id => ({
         invoiceLineId: id, productCode: 'inventé', productName: 'inventé',
@@ -212,7 +212,7 @@ describe('POST /api/webhooks/capture', () => {
     expect(await submitShop(bill.invoice_number, ['23', '18'])).toBe(201)
     expect(findShopInvoice).toHaveBeenCalledWith(bill.invoice_number, 'shop@example.com', 'capture')
     expect(db.rpcCalls[0]?.p_payload).toEqual({
-      customer: { email: 'shop@example.com' },
+      customer: { email: 'shop@example.com', firstName: 'Camille', lastName: 'Recette' },
       invoice: { ref: bill.invoice_number, source: 'prestashop' },
       files: fixturePayload.files,
       metadata: {},
@@ -223,6 +223,13 @@ describe('POST /api/webhooks/capture', () => {
           unitInvoiced: 'piece', qtyRequested: 0.25, unit: 'kg' },
       ],
     })
+  })
+
+  it('ignore le nom du navigateur quand la boutique ne fournit aucun nom', async () => {
+    vi.mocked(findShopInvoice).mockResolvedValueOnce({ ...bill, customer: { emails: bill.customer.emails } })
+    expect(await submitShop(bill.invoice_number, ['18'])).toBe(201)
+    const payload = db.rpcCalls[0]?.p_payload as { customer: object }
+    expect(payload.customer).toEqual({ email: 'shop@example.com' })
   })
 
   it.each([' #fa000735 ', '#IN00073', '#FA 000735', 'IN000735'])('refuse la référence boutique mal formée %s', async (ref) => {
