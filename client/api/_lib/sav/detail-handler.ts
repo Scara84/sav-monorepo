@@ -1,3 +1,4 @@
+import { readRefundDocument } from '../shop-compensation/refund-document'
 import { withRateLimit } from '../middleware/with-rate-limit'
 import { ensureRequestId } from '../request-id'
 import { sendError } from '../errors'
@@ -75,6 +76,9 @@ interface DetailMember {
 }
 
 interface DetailRow extends Record<string, unknown> {
+  id: number
+  reference: string
+  member_id: number
   invoice_source: string | null
   invoice_ref: string
   member: DetailMember | null
@@ -442,6 +446,12 @@ function buildCoreHandler(savId: number): ApiHandler {
               ['confirmed', 'pending', 'needs_action'].includes(data.status)) {
             sav.stripeRefundAvailable = Boolean(data.stripe_attempted_at) && stripeRefundAvailable()
           }
+          const refund = data?.mode === 'stripe_refund'
+            ? await readRefundDocument(admin, row, data).catch(() => {
+                logger.warn('sav.detail.refund_email_unavailable', { savId })
+                return null
+              })
+            : null
           sav.compensation = data && {
             reservationId: data.id,
             mode: data.mode,
@@ -453,6 +463,8 @@ function buildCoreHandler(savId: number): ApiHandler {
             }),
             ...(data.refund_blocks_closure === true && { refundBlocksClosure: true }),
             ...(data.mode === 'stripe_refund' && {
+              refundPdfAvailable: Boolean(refund?.document),
+              refundEmail: refund?.email,
               manualRefund: data.manual_test_mode != null,
               deliveryStatus: data.manual_delivery_status,
               refundDocumentReady: data.status === 'confirmed' && (data.manual_test_mode != null || Boolean(data.stripe_attempted_at))

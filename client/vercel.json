@@ -50,6 +50,10 @@
       "destination": "/api/sav?op=stripe-refund&id=:id"
     },
     {
+      "source": "/api/sav/:id/stripe-refund/pdf",
+      "destination": "/api/sav?op=shop-refund-pdf&id=:id"
+    },
+    {
       "source": "/api/sav/:id/shop-code/pdf",
       "destination": "/api/sav?op=shop-voucher-pdf&id=:id"
     },
