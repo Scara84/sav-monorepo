@@ -730,9 +730,24 @@ const voucherEmailLabel = computed(() => {
     default: return 'Suivi d’envoi de l’e-mail indisponible.'
   }
 })
+const refundEmailLabel = computed(() => {
+  const operation = sav.value?.compensation
+  if (!operation || operation.status === 'unavailable' || operation.mode !== 'stripe_refund') return ''
+  if (operation.status !== 'confirmed' && !operation.refundEmail) return ''
+  const sentAt = operation.refundEmail?.sentAt
+  switch (operation.refundEmail?.status ?? operation.deliveryStatus) {
+    case 'sent': return sentAt ? `Justificatif PDF envoyé le ${formatDateTime(sentAt)} (heure de Paris).` : 'Justificatif PDF envoyé à l’adresse de la commande.'
+    case 'pending': return 'Justificatif PDF en attente d’envoi.'
+    case 'failed': return 'Échec de l’envoi du justificatif PDF.'
+    case 'cancelled': return 'Envoi du justificatif PDF annulé.'
+    default: return 'Suivi d’envoi du justificatif PDF indisponible.'
+  }
+})
 const manualDelivery = computed(() => {
   const operation = sav.value?.compensation
-  return operation?.status === 'confirmed' && operation.manualRefund ? operation.deliveryStatus ?? 'unavailable' : null
+  return operation?.status === 'confirmed' && operation.manualRefund
+    ? operation.refundEmail?.status ?? operation.deliveryStatus ?? 'unavailable'
+    : null
 })
 const waitingForDelivery = computed(() => manualDelivery.value !== null && manualDelivery.value !== 'sent')
 const showCloseButton = computed(() => !waitingForDelivery.value && !compensationInProgress.value && !failedRefundBlocksClosure.value && allowsTransition('closed'))
@@ -1671,10 +1686,16 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
                 :href="`/api/sav/${sav.id}/shop-code/pdf`" target="_blank" rel="noopener noreferrer">
                 Ouvrir le PDF du bon
               </a>
+              <a v-else-if="sav.compensation.mode === 'stripe_refund' && sav.compensation.status === 'confirmed' && sav.compensation.refundPdfAvailable"
+                class="workflow-btn workflow-btn--primary compensation-pdf"
+                :href="`/api/sav/${sav.id}/stripe-refund/pdf`" target="_blank" rel="noopener noreferrer">
+                Ouvrir le justificatif PDF
+              </a>
             </div>
             <p v-if="voucherEmailLabel && sav.compensation.externalReference" class="compensation-email">
               {{ voucherEmailLabel }}
             </p>
+            <p v-else-if="refundEmailLabel" class="compensation-email">{{ refundEmailLabel }}</p>
           </template>
           <template v-else>
             <div v-if="!canIssueShopCode">Code de réduction indisponible</div>
@@ -1687,11 +1708,7 @@ function onTagsUpdated(newTags: string[], newVersion: number): void {
             Le montant arbitré dépasse le total facturé des lignes ({{ formatEur(invoiceLimitCents) }} TTC).
             Revoyez l’arbitrage avant d’effectuer le remboursement dans Stripe.
           </div>
-          <div v-if="manualDelivery">
-            {{ manualDelivery === 'sent' ? 'Justificatif PDF envoyé à l’adresse de la commande.' :
-              manualDelivery === 'pending' ? 'Justificatif PDF en attente d’envoi.' : 'Envoi du justificatif PDF en échec ou indisponible.' }}
-            <button v-if="waitingForDelivery" type="button" class="workflow-btn" @click="refresh()">Actualiser l’envoi</button>
-          </div>
+          <button v-if="waitingForDelivery" type="button" class="workflow-btn" @click="refresh()">Actualiser l’envoi</button>
           <div v-if="canRefund">
             <template v-if="!knownRefund">
               <p>Facture {{ sav.invoiceRef }} · dossier {{ sav.reference }}</p>

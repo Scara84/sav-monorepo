@@ -85,6 +85,11 @@ export interface SavDetailSav {
       status: 'sent' | 'pending' | 'failed' | 'cancelled' | 'not_queued' | 'unavailable'
       sentAt: string | null
     }
+    refundEmail?: {
+      status: 'sent' | 'pending' | 'failed' | 'cancelled'
+      sentAt: string | null
+    }
+    refundPdfAvailable?: boolean
     deliveryStatus?: string
     refundDocumentReady?: boolean
     externalReference: string | null

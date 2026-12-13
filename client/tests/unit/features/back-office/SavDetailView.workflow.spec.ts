@@ -62,6 +62,10 @@ function makeSavPayload(
       amountCents: number
       externalReference: string | null
       voucherEmail?: { status: string, sentAt: string | null }
+      manualRefund?: boolean
+      deliveryStatus?: string
+      refundEmail?: { status: string, sentAt: string | null }
+      refundPdfAvailable?: boolean
       refundDocumentReady?: boolean
       refundBlocksClosure?: boolean
     }
@@ -258,15 +262,45 @@ describe('SavDetailView — workflow back-office (transitions + émission avoir)
     wrapper.unmount()
   })
 
+  it.each([
+    ['sent', 'Justificatif PDF envoyé le 08/12/2026 12:25 (heure de Paris).'],
+    ['pending', 'Justificatif PDF en attente d’envoi.'],
+    ['failed', 'Échec de l’envoi du justificatif PDF.'],
+    ['cancelled', 'Envoi du justificatif PDF annulé.'],
+    ['fallback', 'Justificatif PDF envoyé à l’adresse de la commande.'],
+  ])('affiche une fois le suivi du justificatif %s et préserve la clôture', async (status, label) => {
+    const fallback = status === 'fallback'
+    const payload = makeSavPayload({ status: 'validated', invoiceSource: 'prestashop',
+      compensation: { mode: 'stripe_refund', status: 'confirmed', amountCents: 1055, externalReference: 're_fixture',
+        manualRefund: true, deliveryStatus: fallback ? 'sent' : 'pending', refundPdfAvailable: !fallback,
+        ...(!fallback && { refundEmail: { status, sentAt: '2026-12-08T11:25:22Z' } }) } })
+    globalThis.fetch = vi.fn(async input => jsonResponse(200, String(input).includes('/api/auth/me') ? ME_RESPONSE : payload))
+    const router = makeRouter()
+    await router.push('/admin/sav/1')
+    const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.get('.compensation-email').text()).toBe(label)
+    expect(wrapper.text().split(label)).toHaveLength(2)
+    const link = wrapper.find('a[href="/api/sav/1/stripe-refund/pdf"]')
+    expect(link.exists()).toBe(!fallback)
+    if (!fallback) expect(link.attributes('rel')).toContain('noopener')
+    expect(wrapper.text().includes('Actualiser l’envoi')).toBe(!fallback && status !== 'sent')
+    expect(wrapper.find('[data-testid="sav-close-btn"]').exists()).toBe(fallback || status === 'sent')
+    wrapper.unmount()
+  })
+
   it('masque la clôture après le retour bancaire sur une remise déjà validée', async () => {
     const payload = makeSavPayload({ status: 'validated', invoiceSource: 'prestashop',
-      compensation: { mode: 'stripe_refund', status: 'failed', amountCents: 200, externalReference: 're_fixture', refundBlocksClosure: true } })
+      compensation: { mode: 'stripe_refund', status: 'failed', amountCents: 200, externalReference: 're_fixture',
+        refundBlocksClosure: true, refundEmail: { status: 'cancelled', sentAt: null } } })
     globalThis.fetch = vi.fn(async input => jsonResponse(200, String(input).includes('/api/auth/me') ? ME_RESPONSE : payload))
     const router = makeRouter()
     await router.push('/admin/sav/1')
     const wrapper = mount(await importSavDetailView(), { global: { plugins: [router] } })
     await flushPromises()
     expect(wrapper.find('[data-testid="sav-close-btn"]').exists()).toBe(false)
+    expect(wrapper.get('.compensation-email').text()).toBe('Envoi du justificatif PDF annulé.')
+    expect(wrapper.find('a[href="/api/sav/1/stripe-refund/pdf"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('Confirmez une compensation avant de clôturer')
     wrapper.unmount()
   })

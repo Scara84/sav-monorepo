@@ -1,3 +1,4 @@
+import { refundFixture } from '../shop-compensation/refund-fixture'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { signJwt } from '../../../../api/_lib/middleware/with-auth'
 import type { SessionUser } from '../../../../api/_lib/types'
@@ -6,6 +7,7 @@ import { mockReq, mockRes } from '../_lib/test-helpers'
 const SECRET = 'test-secret-at-least-32-bytes-longxxx'
 
 const db = vi.hoisted(() => ({
+  refundRead: vi.fn(),
   findOwner: vi.fn(),
   repair: vi.fn(),
   readCurrent: vi.fn(),
@@ -55,6 +57,7 @@ vi.mock('../../../../api/_lib/clients/supabase-admin', () => {
       }
       if (table === 'email_outbox') {
         return { select: () => ({ match: (filters: object) => {
+          if ('refund_reservation_id' in filters) return { maybeSingle: db.refundRead }
           expect(filters).toEqual({ sav_id: 1, kind: 'sav_shop_voucher' })
           return { maybeSingle: async () => ({ data: { status: 'sent', sent_at: '2026-12-08T11:25:22Z' }, error: null }) }
         } }) }
@@ -375,6 +378,43 @@ describe('GET /api/sav/:id (Story 3.4)', () => {
     expect(degraded.jsonBody).toMatchObject({ data: { sav: {
       reference: 'SAV-2026-00001', compensation: { status: 'unavailable' },
     } } })
+  })
+
+  it('expose seulement le suivi et la disponibilité du justificatif, sans dégrader la compensation', async () => {
+    const { sav, operation, row } = refundFixture()
+    db.savRow = sav
+    db.compensation = operation
+    for (const [result, available, status, sentAt] of [
+      [{ data: row }, true, 'sent', row.sent_at],
+      [{ data: { ...row, sent_at: null } }, false, 'sent', null],
+      [{ data: { ...row, template_data: {} } }, false, 'sent', row.sent_at],
+      [{ data: { ...row, status: 'pending' } }, true, 'pending', null],
+      [{ data: null }, false, null, null],
+      [{ error: new Error('inaccessible') }, false, null, null],
+    ] as const) {
+      db.refundRead.mockResolvedValue(result)
+      const res = mockRes()
+      await handler(req('1'), res)
+      expect(res.statusCode).toBe(200)
+      expect(res.jsonBody).toMatchObject({ data: { sav: { compensation: {
+        status: 'confirmed', deliveryStatus: 'sent', refundPdfAvailable: available,
+        ...(status && { refundEmail: { status, sentAt } }),
+      } } } })
+      expect(JSON.stringify(res.jsonBody)).not.toMatch(/Citrons|example.invalid|template_data|beneficiaryEmail/)
+    }
+  })
+
+  it('conserve le suivi annulé après retour bancaire sans proposer de justificatif', async () => {
+    const { sav, operation, row } = refundFixture()
+    db.savRow = sav
+    db.compensation = { ...operation, status: 'failed', refund_blocks_closure: true }
+    db.refundRead.mockResolvedValue({ data: { ...row, status: 'cancelled' } })
+    const res = mockRes()
+    await handler(req('1'), res)
+    expect(res.jsonBody).toMatchObject({ data: { sav: { compensation: {
+      status: 'failed', refundBlocksClosure: true, refundPdfAvailable: false,
+      refundEmail: { status: 'cancelled', sentAt: null },
+    } } } })
   })
 
   it('avec le seul relais Stripe, permet de suivre un remboursement déjà référencé', async () => {
