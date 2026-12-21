@@ -238,14 +238,15 @@ function buildReconcileSuccessResponse(overrides: {
 
 async function mountAndUploadAndReconcile(
   reconcileResponse: MockResponse,
-  savId = 1
+  savId = 1,
+  parsedFile = buildParseSuccessResponse()
 ) {
   const { router, path } = makeRouter(savId)
   await router.push(path)
   await router.isReady()
 
   const responses = new Map<string, MockResponse>([
-    ['op=parse-supplier-file', { status: 200, body: buildParseSuccessResponse() }],
+    ['op=parse-supplier-file', { status: 200, body: parsedFile }],
     ['op=reconcile-supplier-claim', reconcileResponse],
   ])
   const { calls } = makeFetchMock(responses)
@@ -311,13 +312,15 @@ describe('ARB-UI-01: transition reconciling → arbitrating (AC #11a, AC #1)', (
 // ===========================================================================
 
 describe('ARB-UI-02: reconcile-error state — toast + retry button (AC #11b, AC #1)', () => {
-  it('ARB-UI-02a: reconcile returns 500 → reconcile-error toast shown (role="alert")', async () => {
+  it('ARB-UI-02a: a reconcile error shows the alert and keeps the imported references accessible', async () => {
     const { wrapper } = await mountAndUploadAndReconcile({ status: 500, body: { error: { message: 'Internal error' } } })
 
     const toast = wrapper.find('[data-testid="reconcile-error-toast"]')
     expect(toast.exists()).toBe(true)
     expect(toast.attributes('role')).toBe('alert')
     expect(toast.text()).toMatch(/pré-remplissage impossible|réessayer|réimporter/i)
+    expect(wrapper.get('[data-testid="supplier-sale-references"] summary').text())
+      .toBe('Références des ventes fournisseur (2)')
   })
 
   it('ARB-UI-02b: reconcile error → "Réessayer" button present', async () => {
@@ -853,10 +856,10 @@ describe('ARB-UI-12: generation gate — blocking claimLine (AC #11l, AC #8)', (
 })
 
 // ===========================================================================
-// ARB-UI-13 — Unmatched/unused sections (AC #11m, AC #6)
+// ARB-UI-13 — Unmatched SAV lines and references from supplier sales
 // ===========================================================================
 
-describe('ARB-UI-13: unmatched/unused sections (AC #11m, AC #6)', () => {
+describe('ARB-UI-13: unmatched SAV lines and supplier sale references', () => {
   it('ARB-UI-13a: with unmatchedSavLines → section A visible (data-testid="unmatched-sav-lines")', async () => {
     const { wrapper } = await mountAndUploadAndReconcile({
       status: 200,
@@ -873,7 +876,13 @@ describe('ARB-UI-13: unmatched/unused sections (AC #11m, AC #6)', () => {
     expect(section.text()).toContain('1')
   })
 
-  it('ARB-UI-13b: with unusedSupplierLines → section B visible (data-testid="unused-supplier-lines")', async () => {
+  it('ARB-UI-13b: lists all sale references once, including matched and unmatched products', async () => {
+    const parsedFile = buildParseSuccessResponse()
+    const firstSale = parsedFile.factureGroupe.rows[0]!
+    parsedFile.factureGroupe.rows.push(
+      { ...firstSale },
+      { ...firstSale, codeFr: '8888-Z', designationFr: 'Poire', codigoEs: '8888' },
+    )
     const { wrapper } = await mountAndUploadAndReconcile({
       status: 200,
       body: buildReconcileSuccessResponse({
@@ -881,10 +890,17 @@ describe('ARB-UI-13: unmatched/unused sections (AC #11m, AC #6)', () => {
           { codeFr: '8888-Z', codigoEs: '8888', descripcionEs: 'Unused product' },
         ],
       }),
-    })
+    }, 1, parsedFile)
 
-    const section = wrapper.find('[data-testid="unused-supplier-lines"]')
-    expect(section.exists()).toBe(true)
+    const section = wrapper.get('[data-testid="supplier-sale-references"]')
+    expect(section.get('summary').text()).toBe('Références des ventes fournisseur (3)')
+    expect(section.attributes('open')).toBeUndefined()
+    expect(section.findAll('li').map((line) => line.text())).toEqual([
+      '1022-5K — Avocat BIO 5kg',
+      '3301-1K — Tomate 1kg',
+      '8888-Z — Poire',
+    ])
+    expect(wrapper.text()).not.toContain('Lignes fournisseur non utilisées')
   })
 
   it('ARB-UI-13c: empty unmatchedSavLines → section A hidden', async () => {
@@ -896,13 +912,15 @@ describe('ARB-UI-13: unmatched/unused sections (AC #11m, AC #6)', () => {
     expect(wrapper.find('[data-testid="unmatched-sav-lines"]').exists()).toBe(false)
   })
 
-  it('ARB-UI-13d: empty unusedSupplierLines → section B hidden', async () => {
+  it('ARB-UI-13d: an empty sales sheet hides the reference list', async () => {
+    const parsedFile = buildParseSuccessResponse()
+    parsedFile.factureGroupe.rows = []
     const { wrapper } = await mountAndUploadAndReconcile({
       status: 200,
-      body: buildReconcileSuccessResponse({ unusedSupplierLines: [] }),
-    })
+      body: buildReconcileSuccessResponse({ claimLines: [] }),
+    }, 1, parsedFile)
 
-    expect(wrapper.find('[data-testid="unused-supplier-lines"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="supplier-sale-references"]').exists()).toBe(false)
   })
 })
 

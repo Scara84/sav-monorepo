@@ -199,6 +199,16 @@ onUnmounted(() => {
 
 const { state, parseResult, errorMessage, handleFileChange, prepare, reset: resetUpload } = useSupplierClaimUpload(savId, expectedOrder)
 
+const supplierSaleReferences = computed(() => {
+  const references = new Map<string, string>()
+  for (const row of parseResult.value?.factureGroupe.rows ?? []) {
+    if (!references.get(row.codeFr)) {
+      references.set(row.codeFr, row.designationFr || row.descripcionEs || '')
+    }
+  }
+  return [...references]
+})
+
 // Watch upload state to transition
 watch(state, (newState) => {
   if (newState === 'uploading' || newState === 'preparing') {
@@ -218,7 +228,6 @@ const {
   reconcileError,
   claimLines,
   unmatchedSavLines,
-  unusedSupplierLines,
   clientDemandLines,  // 8.7 (AC #5) — projection 1:1 sav_lines pour table « Demande client »
   edits,
   exclusions,
@@ -698,6 +707,19 @@ const oneDriveStatusText = computed(() => {
         }}
         Ko) — Parser : {{ parseResult.fileMeta.parser }}
       </p>
+
+      <details
+        v-if="supplierSaleReferences.length > 0"
+        class="supplier-references"
+        data-testid="supplier-sale-references"
+      >
+        <summary>Références des ventes fournisseur ({{ supplierSaleReferences.length }})</summary>
+        <ul>
+          <li v-for="[code, designation] in supplierSaleReferences" :key="code">
+            <strong>{{ code }}</strong><span v-if="designation"> — {{ designation }}</span>
+          </li>
+        </ul>
+      </details>
     </section>
 
     <!-- =====================================================================
@@ -901,24 +923,6 @@ const oneDriveStatusText = computed(() => {
             >
               {{ isExcluded(uLine.savLineId) ? 'Réinclure' : 'Exclure' }}
             </button>
-          </li>
-        </ul>
-      </section>
-
-      <!-- Section B — Lignes fournisseur non utilisées (AC #6) -->
-      <section
-        v-if="unusedSupplierLines.length > 0"
-        class="unused-section"
-        data-testid="unused-supplier-lines"
-      >
-        <h3>Lignes fournisseur non utilisées ({{ unusedSupplierLines.length }})</h3>
-        <p class="section-hint">Informationnel — ces lignes figurent dans le fichier fournisseur mais n'ont pas de correspondance SAV.</p>
-        <ul>
-          <li
-            v-for="uLine in unusedSupplierLines"
-            :key="uLine.codeFr"
-          >
-            {{ uLine.codeFr }} — {{ uLine.codigoEs ?? '—' }} — {{ uLine.descripcionEs ?? '—' }}
           </li>
         </ul>
       </section>
@@ -1317,7 +1321,6 @@ const oneDriveStatusText = computed(() => {
 }
 .supplier-total strong { display: block; margin-top: .25rem; font-size: 1.5rem; }
 
-/* Sections unmatched / unused */
 .unmatched-section {
   margin-bottom: 1rem;
 }
@@ -1330,12 +1333,23 @@ const oneDriveStatusText = computed(() => {
   margin-bottom: 1rem;
 }
 
-.unused-section {
+.supplier-references {
   background: #f9fafb;
   border: 1px solid #e5e7eb;
   border-radius: 6px;
   padding: 1rem;
   margin-bottom: 1rem;
+}
+
+.supplier-references summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.supplier-references ul {
+  max-height: 18rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .section-hint {
